@@ -12,6 +12,7 @@ sandbox.window = sandbox;
 vm.createContext(sandbox);
 for (const f of [
   'js/sst-clim-data.js',
+  'js/sst-2025-data.js',
   'js/sst-2026-data.js',
   'js/sst.js',
   'js/land-mask-data.js',
@@ -36,7 +37,7 @@ function ok(name, cond, detail) {
   passed++;
 }
 
-ok('TySst loaded', !!S && !!sandbox.SST_CLIM && !!sandbox.SST_2026);
+ok('TySst loaded', !!S && !!sandbox.SST_CLIM && !!sandbox.SST_2025 && !!sandbox.SST_2026);
 ok('setActive clim Jul', S.setActive(7, null).ok);
 const m = S.getActiveMeta();
 ok('meta 0.5 grid', m && m.d === 0.5 && m.nx > 100 && m.ny > 80, JSON.stringify(m));
@@ -66,6 +67,28 @@ ok('2026 jul numeric', Number.isFinite(yJul), yJul);
 ok('2026 vs clim differ or both valid', Number.isFinite(climJul) && Number.isFinite(yJul), { climJul, yJul });
 // They may be close; check at least both ocean-plausible
 ok('2026 jul ocean range', yJul > 24 && yJul < 32, yJul);
+
+// 2025 full year observed
+S.setActive(7, 2025);
+const y25Jul = S.getSst(140, 20);
+ok('2025 jul numeric', Number.isFinite(y25Jul), y25Jul);
+ok('2025 jul ocean range', y25Jul > 24 && y25Jul < 32, y25Jul);
+S.setActive(1, 2025);
+const y25Jan = S.getSst(130, 20);
+S.setActive(8, 2025);
+const y25Aug = S.getSst(130, 20);
+ok('2025 Jan colder than Aug subtropical', y25Jan < y25Aug, { y25Jan, y25Aug });
+S.setActive(12, 2025);
+const y25Dec = S.getSst(140, 20);
+ok('2025 Dec observed (no clim fallback)', S.getActiveMeta() && S.getActiveMeta().year === 2025, S.getActiveMeta());
+ok('2025 Dec ocean numeric', Number.isFinite(y25Dec), y25Dec);
+const inland25 = S.getSstOrNaN(116.4, 39.9);
+ok('2025 Beijing still masked', !Number.isFinite(inland25), inland25);
+S.setActive(7, null);
+const climJul2 = S.getSst(140, 20);
+S.setActive(7, 2025);
+const y25Jul2 = S.getSst(140, 20);
+ok('2025 jul vs clim both valid', Number.isFinite(climJul2) && Number.isFinite(y25Jul2), { climJul2, y25Jul2 });
 
 // Dec 2026 missing → clim fallback
 const fb = S.setActive(12, 2026);

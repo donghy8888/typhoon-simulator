@@ -1,6 +1,6 @@
 /**
  * 真实月平均海温场（NOAA OISST v2.1 → 0.5° 打包）。
- * 依赖：js/sst-clim-data.js（必选）、js/sst-2026-data.js（年份模式可选）。
+ * 依赖：js/sst-clim-data.js（必选）、js/sst-2025-data.js / js/sst-2026-data.js（年份模式可选）。
  */
 (function (global) {
   'use strict';
@@ -12,7 +12,7 @@
   let meta = null; // {lon0,lat0,d,nx,ny,...}
   let activeMonth = 7;
   let activeYear = null; // null = clim
-  const decoded = { clim: null, y2026: null }; // month -> Float32Array
+  const decoded = { clim: null, y2025: null, y2026: null }; // month -> Float32Array
 
   function b64ToU8(b64) {
     const B = (typeof Buffer !== 'undefined') ? Buffer
@@ -66,6 +66,9 @@
     if (!decoded.clim && global.SST_CLIM) {
       decoded.clim = decodePack(global.SST_CLIM);
     }
+    if (!decoded.y2025 && global.SST_2025) {
+      decoded.y2025 = decodePack(global.SST_2025);
+    }
     if (!decoded.y2026 && global.SST_2026) {
       decoded.y2026 = decodePack(global.SST_2026);
     }
@@ -73,6 +76,7 @@
 
   function pickPack(year) {
     ensureDecoded();
+    if (year === 2025 && decoded.y2025) return decoded.y2025;
     if (year === 2026 && decoded.y2026) return decoded.y2026;
     return decoded.clim;
   }
@@ -80,7 +84,7 @@
   /**
    * Switch active monthly field.
    * @param {number} month 1–12
-   * @param {number|null|undefined} year null/undefined/'' → climatology; 2026 → observed
+   * @param {number|null|undefined} year null/undefined/'' → climatology; 2025/2026 → observed
    * @returns {{ok:boolean, month:number, year:number|null, source:string, fallback?:string}}
    */
   function setActive(month, year) {
@@ -91,9 +95,9 @@
 
     let pack = pickPack(yr);
     let fallback = null;
-    if (yr === 2026 && pack && pack.byMonth && !pack.byMonth[month]) {
+    if ((yr === 2025 || yr === 2026) && pack && pack.byMonth && !pack.byMonth[month]) {
       // e.g. December 2026 not published yet → clim for that month
-      fallback = 'clim_missing_2026_month';
+      fallback = 'clim_missing_' + yr + '_month';
       pack = decoded.clim;
       yr = null;
     }

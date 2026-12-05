@@ -12,6 +12,7 @@ sandbox.window = sandbox;
 vm.createContext(sandbox);
 for (const f of [
   'js/sst-clim-data.js',
+  'js/sst-2025-data.js',
   'js/sst-2026-data.js',
   'js/sst.js',
   'js/land-mask-data.js',

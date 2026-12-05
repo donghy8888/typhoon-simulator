@@ -120,7 +120,8 @@
     windCircles: {},
     intensityMarks: [],
     marker: null,
-    landfallFlags: []
+    landfallFlags: [],
+    etMarker: null
   };
 
   function clearStormRefs() {
@@ -131,6 +132,7 @@
     stormRefs.intensityMarks = [];
     stormRefs.marker = null;
     stormRefs.landfallFlags = [];
+    stormRefs.etMarker = null;
     state._simMarkDtH = null;
   }
 
@@ -959,6 +961,53 @@
     }
   }
 
+  /** 转为温带气旋标注（固定文案，样式贴近登陆旗的轻量标注） */
+  function etTransitionIcon() {
+    return L.divIcon({
+      className: 'et-label-wrap',
+      html: '<div class="et-label" role="img" aria-label="转为温带气旋">' +
+        '<span class="et-label-text">转为温带气旋</span></div>',
+      iconSize: [108, 22],
+      iconAnchor: [54, 28]
+    });
+  }
+
+  function clearEtMarker() {
+    if (stormRefs.etMarker) {
+      layerGroups.track.removeLayer(stormRefs.etMarker);
+      stormRefs.etMarker = null;
+    }
+  }
+
+  /**
+   * 变性点永久标注：仅在到达/超过 etT 时显示（回看更早时刻隐藏）。
+   * 重置 / 新风暴由 clearStormRefs 清掉。
+   */
+  function syncEtMarker(member, untilT) {
+    if (!member || member.endReason !== P.ET_END_REASON ||
+        member.etLon == null || member.etLat == null) {
+      clearEtMarker();
+      return;
+    }
+    const etT = member.etT;
+    if (untilT != null && etT != null && untilT + 1e-6 < etT) {
+      clearEtMarker();
+      return;
+    }
+    const latlng = [member.etLat, member.etLon];
+    if (stormRefs.etMarker) {
+      stormRefs.etMarker.setLatLng(latlng);
+    } else {
+      stormRefs.etMarker = L.marker(latlng, {
+        icon: etTransitionIcon(),
+        interactive: false,
+        keyboard: false,
+        zIndexOffset: 260,
+        pane: 'tracks'
+      }).addTo(layerGroups.track);
+    }
+  }
+
   /** 完整重建（放置 / 重置） */
   function redrawStorm() {
     clearStormRefs();
@@ -1150,6 +1199,7 @@
       }
       syncIntensityMarks(track);
       syncLandfallFlags(main, scrubbing ? dT : null);
+      syncEtMarker(main, scrubbing ? dT : null);
 
       const showRings = scrubbing
         ? (dVmax >= P.DISSIPATE_MS)
@@ -1232,7 +1282,11 @@
     if (state.scrubIndex != null) {
       clockExtra = '（回看）';
     } else if (!m.alive) {
-      clockExtra = ' · 已消亡';
+      if (m.endReason === P.ET_END_REASON || m.phase === P.ET_PHASE) {
+        clockExtra = ' · 转为温带气旋';
+      } else {
+        clockExtra = ' · 已消亡';
+      }
     } else if (state.paused) {
       clockExtra = '（暂停）';
     } else if (state.running) {
@@ -1274,7 +1328,13 @@
       phase: '待启动', sst: G.getSst(lon, lat, state.sstRegions), u: birthU, v: birthV,
       arcLat0: null,
       sAcc: 0,
-      cfgPerturb: null
+      cfgPerturb: null,
+      etTimerHours: 0,
+      endReason: null,
+      etLon: null,
+      etLat: null,
+      etT: null,
+      etReason: null
     };
     state.members.push(main);
 

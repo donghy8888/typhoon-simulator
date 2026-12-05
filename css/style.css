@@ -791,3 +791,29 @@ body.mode-history .match-chip { display: none !important; }
   font-size: 12px;
   min-height: 24px;
 }
+
+
+/* 转为温带气旋标注（路径终点旁） */
+.et-label-wrap {
+  background: transparent !important;
+  border: none !important;
+}
+.et-label {
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+  display: flex;
+  justify-content: center;
+}
+.et-label-text {
+  display: inline-block;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #1a3a5c;
+  background: linear-gradient(180deg, #fff8e6 0%, #f0e0b8 100%);
+  border: 1.5px solid #8a6d2b;
+  border-radius: 4px;
+  box-shadow: 0 1px 3px rgba(40, 30, 10, 0.35);
+}

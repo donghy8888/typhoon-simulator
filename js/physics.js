@@ -939,6 +939,87 @@
     return false;
   }
 
+  /**
+   * 温带变性（extratropical transition）简化启发：
+   * 这不是真实的暖心→冷心热力结构诊断，只是用「副高以北西风带 + 冷海 + 偏东/东北移向」
+   * 的组合环境，近似台风进入中纬度斜压带后转为温带气旋的时机。
+   *
+   * 触发条件（须同时满足，并持续 ET_PERSIST_HOURS 小时）：
+   *   1) 不在陆地上（登陆衰减/陆消 ≠ 变性）
+   *   2) 位于副高引导北缘以北的西风带（inWesterlyBelt），或明显北于绿线
+   *   3) SST ≤ ET_SST_MAX（约 24.5℃；默认「东北西太」气候框为 24.5）
+   *   4) 移向与中纬度西风一致：有东向分量，或明显北/东北行（排除强西行）
+   * 首次持续满足后：phase/标注「转为温带气旋」，alive=false，立即停止，不再积分。
+   * 风圈半径公式不变；本启发不放大风圈。
+   */
+  const ET_SST_MAX = 24.5;       // ℃；约 ≤24，含气候 NE 框 24.5
+  const ET_PERSIST_HOURS = 6;    // 连续满足约 6 小时，抑短暂冷水/刚过脊误触
+  const ET_NORTH_OF_EDGE = 0.5;  // 即使边缘抖动，也要求至少略北于绿线
+  const ET_PHASE = '转为温带气旋';
+  const ET_END_REASON = 'extratropical';
+
+  function etHeadingOk(u, v) {
+    const uu = +u || 0;
+    const vv = +v || 0;
+    const spd = Math.hypot(uu, vv);
+    if (spd < 0.4) return false; // 几乎不动时不凭航向判变性
+    // 允许 N～ESE：要有东向，或明显北行且非强西行
+    if (uu >= 0.25) return true;
+    if (vv >= 1.0 && uu > -0.8) return true;
+    return false;
+  }
+
+  /**
+   * 单步环境是否满足变性候选（不含持续计时）。
+   * @returns {{ok:boolean, reason:string}}
+   */
+  function etEnvironmentOk(lon, lat, u, v, sst, fugenList, hole) {
+    if (G.isLand(lon, lat)) {
+      return { ok: false, reason: 'land' };
+    }
+    if (!(sst <= ET_SST_MAX)) {
+      return { ok: false, reason: 'warm_sst' };
+    }
+    const edge = ridgeGuidingEdgeLat(lon, fugenList, hole);
+    const inWest = G.inWesterlyBelt(lon, lat, fugenList, hole);
+    const northOf = edge == null ? null : lat - edge;
+    const northEnough = inWest || (northOf != null && northOf >= ET_NORTH_OF_EDGE) ||
+      (edge == null && lat >= 32);
+    if (!northEnough) {
+      return { ok: false, reason: 'south_of_ridge' };
+    }
+    if (!etHeadingOk(u, v)) {
+      return { ok: false, reason: 'heading' };
+    }
+    return { ok: true, reason: 'westerly_cool_recurved' };
+  }
+
+  /**
+   * 累计变性候选时长；首次达到持续阈值则终止为温带气旋。
+   * 不改 vmax / 风圈；仅写 endReason / et* / phase / alive。
+   */
+  function applyExtratropicalTransition(m, dtHours, fugenList, holeRef) {
+    if (!m || !m.alive) return false;
+    if (m.etTimerHours == null) m.etTimerHours = 0;
+    const env = etEnvironmentOk(m.lon, m.lat, m.u, m.v, m.sst, fugenList, holeRef);
+    if (!env.ok) {
+      m.etTimerHours = 0;
+      return false;
+    }
+    m.etTimerHours += dtHours;
+    if (m.etTimerHours + 1e-9 < ET_PERSIST_HOURS) return false;
+
+    const last = m.track && m.track.length ? m.track[m.track.length - 1] : null;
+    m.alive = false;
+    m.phase = ET_PHASE;
+    m.endReason = ET_END_REASON;
+    m.etLon = m.lon;
+    m.etLat = m.lat;
+    m.etT = last && last.t != null ? last.t : null;
+    m.etReason = env.reason;
+    return true;
+  }
+
   function intensityTendency(lon, lat, vmax, sst) {
     const land = G.isLand(lon, lat);
     const mtn = G.isMountain(lon, lat);
@@ -1103,9 +1184,14 @@
       m.track.splice(0, m.track.length - MAX_TRACK_POINTS);
     }
 
+    // 温带变性（简化环境启发，非热力结构诊断）优先于普通消亡判定
+    applyExtratropicalTransition(m, dtHours, fugenList, holeRef);
+    if (!m.alive) return;
+
     if (m.vmax < DISSIPATE_MS) {
       m.alive = false;
       m.phase = '消亡';
+      m.endReason = 'dissipated';
     }
   }
 
@@ -1166,6 +1252,13 @@
     moveStep,
     intensityTendency,
     stepMember,
+    ET_SST_MAX,
+    ET_PERSIST_HOURS,
+    ET_PHASE,
+    ET_END_REASON,
+    etEnvironmentOk,
+    etHeadingOk,
+    applyExtratropicalTransition,
     ensureBirthHole,
     updateHole
   };

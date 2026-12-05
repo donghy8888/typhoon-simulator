@@ -1,5 +1,5 @@
 /**
- * 地理与环境场：陆掩码、山地、SST 区域、副高多边形工具
+ * 地理与环境场：陆掩码、山地、SST（真实月平均场 / 兼容旧区域框）、副高多边形工具
  * 西北太平洋域：lon 100–180°E, lat 0–66°N（北至白令海峡）
  */
 (function (global) {
@@ -318,20 +318,31 @@
     return false;
   }
 
+  /**
+   * 取点上海温（℃）。优先使用 TySst 真实月平均场（OISST）；
+   * 无数据时回退到旧区域框 / 纬度粗估。regions 参数保留以兼容 stepMember。
+   */
   function getSst(lon, lat, regions) {
-    let best = null;
-    let bestArea = Infinity;
-    for (const r of regions) {
-      if (lon >= r.lon0 && lon <= r.lon1 && lat >= r.lat0 && lat <= r.lat1) {
-        const area = (r.lon1 - r.lon0) * (r.lat1 - r.lat0);
-        if (area < bestArea) {
-          bestArea = area;
-          best = r.sst;
+    const S = (typeof global !== 'undefined' && global.TySst) ||
+      (typeof globalThis !== 'undefined' && globalThis.TySst) ||
+      (typeof window !== 'undefined' && window.TySst) || null;
+    if (S && typeof S.getSst === 'function' && S.getActiveMeta && S.getActiveMeta()) {
+      return S.getSst(lon, lat);
+    }
+    if (regions && regions.length) {
+      let best = null;
+      let bestArea = Infinity;
+      for (const r of regions) {
+        if (lon >= r.lon0 && lon <= r.lon1 && lat >= r.lat0 && lat <= r.lat1) {
+          const area = (r.lon1 - r.lon0) * (r.lat1 - r.lat0);
+          if (area < bestArea) {
+            bestArea = area;
+            best = r.sst;
+          }
         }
       }
+      if (best != null) return best;
     }
-    if (best != null) return best;
-    // 域外/未覆盖：按纬度粗估
     return Math.max(18, 30 - lat * 0.18);
   }
 

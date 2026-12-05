@@ -33,3 +33,8 @@ python3 -m http.server 8765
 - `js/geo.js` — 地理域、陆地/山地、SST、副高几何
 - `js/physics.js` — 运动（引导流+β漂移+副高墙跟随）与强度
 - `js/app.js` — Leaflet 地图与界面逻辑
+
+## 海温场（SST）
+- 数据：NOAA OISST v2.1 月平均（PSL），1991–2020 气候态全 12 月；2026 年已发布月（构建时含 1–11 月）。
+- 网格：原生 0.25° 盒平均到 0.5°，Int16 十分之一℃ 打包于 `js/sst-clim-data.js` / `js/sst-2026-data.js`。
+- 重建：`python3 scripts/build-sst.py`（需 `raw/sst.mon.ltm.1991-2020.nc` 与 `raw/sst_2026_wp.npz`，或脚本内 OPeNDAP）。

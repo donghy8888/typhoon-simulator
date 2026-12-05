@@ -6,11 +6,14 @@ import vm from 'vm';
 import assert from 'assert';
 
 const root = '/workspace/typhoon-simulator';
-const sandbox = { console, Math };
+const sandbox = { console, Math, Buffer, atob: (s) => Buffer.from(s, 'base64').toString('binary') };
 sandbox.globalThis = sandbox;
 sandbox.window = sandbox;
 vm.createContext(sandbox);
 for (const f of [
+  'js/sst-clim-data.js',
+  'js/sst-2026-data.js',
+  'js/sst.js',
   'js/land-mask-data.js',
   'js/mountain-data.js',
   'js/geo.js',

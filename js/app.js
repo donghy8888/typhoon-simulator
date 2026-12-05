@@ -16,7 +16,7 @@
     members: [],
     hole: null,
     fugen: G.fugenForMonth(7, 2),
-    sstRegions: G.defaultSstRegions(), // 固定默认背景场，无侧栏调节
+    sstRegions: G.defaultSstRegions(), // 兼容 stepMember；实际海温由 TySst 月平均场提供
     lastPlace: { lon: 140, lat: 15 },
     selectedFugen: null,
     _draggingVertex: false,
@@ -78,6 +78,11 @@
   map.getPane('guides').style.zIndex = 450;
   map.getPane('guides').style.pointerEvents = 'none';
 
+  // SST 等值线 SVG pane：高于海温 canvas 填色，不受 preferCanvas 影响
+  map.createPane('sstContours');
+  map.getPane('sstContours').style.zIndex = 435;
+  map.getPane('sstContours').style.pointerEvents = 'none';
+
   // 路径/强度点专用 pane：必须高于 mountains(425)，否则山地填充会盖住路径
   // （默认 overlay=400 < mountains；guides=450；tracks 再压过引导线）
   map.createPane('tracks');
@@ -89,7 +94,7 @@
   const layerGroups = {
     terrain: L.layerGroup({ pane: 'mountains' }).addTo(map),
     fugen: L.layerGroup().addTo(map),
-    sst: L.layerGroup().addTo(map),
+    sst: L.layerGroup({ pane: 'sstContours' }).addTo(map),
     steer: L.layerGroup().addTo(map),
     // guides 永远在地图上（黄/绿线）
     guides: L.layerGroup({ pane: 'guides' }).addTo(map),
@@ -648,31 +653,195 @@
     });
   }
 
-  // —— SST 等值线 ——
+  // —— SST 连续场 + 26.5/28℃ 等值线（真实月平均，无大方块）——
+  let _sstTimer = null;
+  let _sstHoverTip = null;
+  const SST_THROTTLE_MS = 400;
+
+  function syncSstField() {
+    const S = window.TySst;
+    if (!S) return;
+    const month = currentFugenMonth();
+    const yrEl = document.getElementById('steerYear');
+    const yr = yrEl && yrEl.value ? Number(yrEl.value) : null;
+    S.setActive(month, yr);
+  }
+
+  function sstColor(t) {
+    // cool→warm ramp; stretch 18–31℃ so tropics show gradients
+    if (!Number.isFinite(t)) return null;
+    const x = Math.max(0, Math.min(1, (t - 18) / 13));
+    const stops = [
+      [20, 70, 150],
+      [40, 140, 200],
+      [80, 200, 180],
+      [200, 230, 100],
+      [250, 180, 50],
+      [220, 60, 40],
+      [160, 20, 60]
+    ];
+    const u = x * (stops.length - 1);
+    const i = Math.min(stops.length - 2, Math.floor(u));
+    const f = u - i;
+    const a = stops[i], b = stops[i + 1];
+    const r = Math.round(a[0] + (b[0] - a[0]) * f);
+    const g = Math.round(a[1] + (b[1] - a[1]) * f);
+    const bl = Math.round(a[2] + (b[2] - a[2]) * f);
+    return [r, g, bl];
+  }
+
+  function paintSstCanvas(canvas) {
+    const S = window.TySst;
+    if (!S) return;
+    const meta = S.getActiveMeta();
+    const grid = S.getActiveGrid();
+    if (!meta || !grid) return;
+    const size = map.getSize();
+    const w = size.x, h = size.y;
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, w, h);
+    const img = ctx.createImageData(w, h);
+    const data = img.data;
+    // sample every 2px for speed, then scale — or full for quality at z<=5
+    const step = map.getZoom() >= 6 ? 1 : 2;
+    const bounds = map.getBounds();
+    for (let py = 0; py < h; py += step) {
+      for (let px = 0; px < w; px += step) {
+        const ll = map.containerPointToLatLng([px + step * 0.5, py + step * 0.5]);
+        if (ll.lng < G.DOMAIN.lonMin || ll.lng > G.DOMAIN.lonMax ||
+            ll.lat < G.DOMAIN.latMin || ll.lat > G.DOMAIN.latMax) continue;
+        const t = S.getSstOrNaN(ll.lng, ll.lat);
+        if (!Number.isFinite(t)) continue;
+        const rgb = sstColor(t);
+        if (!rgb) continue;
+        for (let dy = 0; dy < step && py + dy < h; dy++) {
+          for (let dx = 0; dx < step && px + dx < w; dx++) {
+            const i = ((py + dy) * w + (px + dx)) * 4;
+            data[i] = rgb[0];
+            data[i + 1] = rgb[1];
+            data[i + 2] = rgb[2];
+            data[i + 3] = 110; // soft overlay
+          }
+        }
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  const SstCanvasLayer = L.Layer.extend({
+    onAdd: function (mapRef) {
+      this._map = mapRef;
+      if (!mapRef.getPane('sstFill')) {
+        mapRef.createPane('sstFill');
+        mapRef.getPane('sstFill').style.zIndex = 350;
+        mapRef.getPane('sstFill').style.pointerEvents = 'none';
+      }
+      const pane = mapRef.getPane('sstFill');
+      this._canvas = L.DomUtil.create('canvas', 'sst-canvas-layer');
+      this._canvas.style.position = 'absolute';
+      this._canvas.style.pointerEvents = 'none';
+      pane.appendChild(this._canvas);
+      mapRef.on('moveend zoomend viewreset resize', this._reset, this);
+      this._reset();
+    },
+    onRemove: function (mapRef) {
+      mapRef.off('moveend zoomend viewreset resize', this._reset, this);
+      if (this._canvas && this._canvas.parentNode) this._canvas.parentNode.removeChild(this._canvas);
+      this._canvas = null;
+    },
+    _reset: function () {
+      if (!this._map || !this._canvas) return;
+      const topLeft = this._map.containerPointToLayerPoint([0, 0]);
+      L.DomUtil.setPosition(this._canvas, topLeft);
+      paintSstCanvas(this._canvas);
+    },
+    redraw: function () {
+      this._reset();
+    }
+  });
+
+  let sstCanvasLayer = null;
+  let sstLineRenderer = null;
+
   function redrawSst() {
     layerGroups.sst.clearLayers();
+    syncSstField();
+    const S = window.TySst;
+    if (!S || !S.getActiveMeta()) return;
 
-    state.sstRegions.forEach(r => {
-      const bounds = [[r.lat0, r.lon0], [r.lat1, r.lon1]];
-      let fill = '#aed6f1';
-      if (r.sst >= 28) fill = '#f5b7b1';
-      else if (r.sst >= 26.5) fill = '#f9e79f';
-      else fill = '#d6eaf8';
-      L.rectangle(bounds, {
-        color: '#888', weight: 0.5, fillColor: fill, fillOpacity: 0.18
-      }).bindTooltip(r.name + ' ' + r.sst.toFixed(1) + '℃').addTo(layerGroups.sst);
+    if (!sstCanvasLayer) {
+      sstCanvasLayer = new SstCanvasLayer();
+    }
+    if (map.hasLayer(layerGroups.sst) && !map.hasLayer(sstCanvasLayer)) {
+      // keep heatmap tied to sst layer visibility via overlay group membership:
+      // add canvas directly to map when sst group is shown; manage below
+    }
+    // Always put isolines into layerGroups.sst; manage canvas with the group
+    if (!layerGroups.sst._sstCanvasHooked) {
+      layerGroups.sst.on('add', function () {
+        if (sstCanvasLayer && !map.hasLayer(sstCanvasLayer)) map.addLayer(sstCanvasLayer);
+        if (sstCanvasLayer) sstCanvasLayer.redraw();
+      });
+      layerGroups.sst.on('remove', function () {
+        if (sstCanvasLayer && map.hasLayer(sstCanvasLayer)) map.removeLayer(sstCanvasLayer);
+      });
+      layerGroups.sst._sstCanvasHooked = true;
+    }
+    if (map.hasLayer(layerGroups.sst)) {
+      if (!map.hasLayer(sstCanvasLayer)) map.addLayer(sstCanvasLayer);
+      sstCanvasLayer.redraw();
+    }
 
-      if (r.sst >= 28) {
-        L.rectangle(bounds, {
-          color: '#c0392b', weight: 2, fill: false, dashArray: '2 2'
+    // 26.5℃ (orange) and 28℃ (red) real isolines
+    const levels = [
+      { t: 26.5, color: '#d68910', weight: 1.6, dash: '4 3' },
+      { t: 28.0, color: '#922b21', weight: 2.0, dash: '2 2' }
+    ];
+    if (!sstLineRenderer) sstLineRenderer = L.svg({ pane: 'sstContours' });
+    levels.forEach(function (lv) {
+      const lines = S.isolines(lv.t);
+      lines.forEach(function (latlngs) {
+        if (latlngs.length < 3) return;
+        L.polyline(latlngs, {
+          color: lv.color, weight: lv.weight, opacity: 0.95,
+          dashArray: lv.dash, interactive: false,
+          renderer: sstLineRenderer, pane: 'sstContours'
         }).addTo(layerGroups.sst);
-      } else if (Math.abs(r.sst - 26.5) < 0.6 || (r.sst >= 26.5 && r.sst < 28)) {
-        L.rectangle(bounds, {
-          color: '#e67e22', weight: 1.5, fill: false, dashArray: '4 3'
-        }).addTo(layerGroups.sst);
-      }
+      });
     });
   }
+
+  function scheduleRedrawSst() {
+    if (_sstTimer) clearTimeout(_sstTimer);
+    _sstTimer = setTimeout(function () {
+      _sstTimer = null;
+      if (map.hasLayer(layerGroups.sst)) redrawSst();
+    }, SST_THROTTLE_MS);
+  }
+
+  // hover SST readout
+  map.on('mousemove', function (ev) {
+    if (!map.hasLayer(layerGroups.sst)) return;
+    const S = window.TySst;
+    if (!S) return;
+    const t = S.getSstOrNaN(ev.latlng.lng, ev.latlng.lat);
+    if (!Number.isFinite(t)) {
+      if (_sstHoverTip) { map.removeLayer(_sstHoverTip); _sstHoverTip = null; }
+      return;
+    }
+    const html = 'SST ' + t.toFixed(1) + '℃';
+    if (!_sstHoverTip) {
+      _sstHoverTip = L.tooltip({ permanent: true, direction: 'top', offset: [0, -8], className: 'sst-hover-tip' })
+        .setLatLng(ev.latlng).setContent(html).addTo(map);
+    } else {
+      _sstHoverTip.setLatLng(ev.latlng).setContent(html);
+    }
+  });
+  map.on('mouseout', function () {
+    if (_sstHoverTip) { map.removeLayer(_sstHoverTip); _sstHoverTip = null; }
+  });
 
   // —— 引导风箭头（更密、更大；Canvas 下缩放更顺）——
   let _steerTimer = null;
@@ -1631,6 +1800,7 @@
     renderFugenList();
     redrawFugen();
     redrawSteer();
+    redrawSst();
     updateStatus();
   }
 
@@ -2186,6 +2356,7 @@
     if (!map.hasLayer(layerGroups.fugen)) layerGroups.fugen.addTo(map);
     if (!map.hasLayer(layerGroups.sst)) layerGroups.sst.addTo(map);
     if (!map.hasLayer(layerGroups.steer)) layerGroups.steer.addTo(map);
+    redrawSst();
     map.setMaxBounds(SIM_MAX_BOUNDS);
     try { map.setMinZoom(3); } catch (e) { /* ignore */ }
     state.histData = null;

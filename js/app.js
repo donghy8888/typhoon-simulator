@@ -37,7 +37,12 @@
     histLandfallIndex: null,
     /** 模拟结束后的历史相似匹配 */
     simMatch: null,
-    _matchToken: 0
+    _matchToken: 0,
+    /** 全年模拟 */
+    yearMode: false,
+    yearSim: null,
+    /** 全年模式下成员自带 hole；state.hole 仅兼容旧绘制 */
+    _yearLastWeek: -1
   };
 
   // —— 地图（Canvas 渲染，缩放更顺）——
@@ -101,7 +106,8 @@
     track: L.layerGroup({ pane: 'tracks' }).addTo(map),
     storm: L.layerGroup({ pane: 'tracks' }).addTo(map),
     history: L.layerGroup({ pane: 'tracks' }), // 仅历史模式挂到地图
-    matchHist: L.layerGroup({ pane: 'tracks' }) // 模拟结束后淡显相似历史路径
+    matchHist: L.layerGroup({ pane: 'tracks' }), // 模拟结束后淡显相似历史路径
+    coldHigh: L.layerGroup() // 全年模拟：北方冷高压示意
   };
 
   // 域边框
@@ -1430,6 +1436,20 @@
 
   function updateStatus() {
     const clock = document.getElementById('clockBar');
+    if (state.yearMode && state.yearSim && window.TyYearSim) {
+      const Y = window.TyYearSim;
+      const week = Math.min(Y.WEEKS_PER_YEAR - 1, Math.floor((state.hours || 0) / Y.HOURS_PER_WEEK));
+      const label = Y.formatDateLabel(week);
+      const alive = state.members.filter(function (m) { return m.alive; }).length;
+      let extra = '';
+      if (state.paused) extra = '（暂停）';
+      else if (state.running) extra = '（运行中）';
+      const phaseMap = { quiet: '平稳', outbreak: '冷空气南下', rebound: '副高反攻' };
+      const phaseZh = phaseMap[state.yearSim.phase] || state.yearSim.phase;
+      clock.textContent = '全年：' + label + ' · ' + phaseZh +
+        ' · 台风 ' + alive + '/' + state.members.length + extra;
+      return;
+    }
     const track = getMainTrack();
     let showHours = state.hours;
     if (state.scrubIndex != null && track.length) {
@@ -1516,6 +1536,7 @@
 
   function tick() {
     if (!state.running || state.paused) return;
+    if (state.yearMode) return; // 全年走 tickYear
     if (!state.members.length || !state.members[0].alive) {
       stopSim();
       updateStatus();
@@ -1567,6 +1588,21 @@
   }
 
   function startSim() {
+    if (state.yearMode) {
+      // 全年模式：继续按钮走 tickYear
+      state.scrubIndex = null;
+      clearSimMatch();
+      closeIntroPanel();
+      state.running = true;
+      state.paused = false;
+      document.getElementById('btnStart').disabled = true;
+      document.getElementById('btnPause').disabled = false;
+      document.getElementById('btnPause').textContent = '暂停';
+      if (state.timer) clearInterval(state.timer);
+      state.timer = setInterval(tickYear, 45);
+      updateStatus();
+      return;
+    }
     if (!state.members.length) {
       placeStorm(state.lastPlace.lon, state.lastPlace.lat);
     }
@@ -1626,6 +1662,8 @@
     if (_steerThrottleTimer) { clearTimeout(_steerThrottleTimer); _steerThrottleTimer = null; }
     clearSimMatch();
     closeIntroPanel();
+    const wasYear = state.yearMode;
+    if (state.yearMode) exitYearMode({ silentReset: true });
     state.hours = 0;
     state.members = [];
     state.hole = null;
@@ -1633,11 +1671,413 @@
     _lastSteerHoleRadius = null;
     _lastSteerHolePresent = false;
     clearStormRefs();
-    // 副高全量重绘（会清 holeCircleLayer）；共用 steerRenderer，无孤儿 canvas
-    redrawFugen();
+    clearYearStormLayers();
+    if (wasYear) {
+      const monthEl = document.getElementById('fugenMonth');
+      if (monthEl) monthEl.value = '7';
+      applyFugenMonth(false);
+    } else {
+      // 副高全量重绘（会清 holeCircleLayer）；共用 steerRenderer，无孤儿 canvas
+      redrawFugen();
+    }
     syncTimelineUI();
     updateStatus();
   }
+
+
+  // —— 全年模拟（按周推进环境，台风仍按小时步长）——
+  const YEAR_DT_HOURS = 6; // 每帧推进 6 小时，一年约一分钟内看完
+  let yearStormLayers = []; // [{track, marker, et}]
+
+  function isYearMode() {
+    return !!state.yearMode;
+  }
+
+  function clearYearStormLayers() {
+    yearStormLayers.forEach(function (ref) {
+      if (ref.track) layerGroups.track.removeLayer(ref.track);
+      if (ref.marker) layerGroups.storm.removeLayer(ref.marker);
+      if (ref.et) layerGroups.storm.removeLayer(ref.et);
+    });
+    yearStormLayers = [];
+  }
+
+  function setYearModeUi(on) {
+    document.body.classList.toggle('mode-year', !!on);
+    const leg = document.getElementById('legendColdHigh');
+    if (leg) leg.hidden = !on;
+    const btn = document.getElementById('btnYearSim');
+    if (btn) btn.textContent = on ? '退出全年' : '全年模拟';
+    const hint = document.getElementById('yearSimHint');
+    if (hint) {
+      hint.textContent = on
+        ? '全年进行中：按星期更新冷空气与副高，台风自动生成'
+        : '全年：按星期推进冷空气与副高，自动生成台风（新编一年）';
+    }
+  }
+
+  function yearMonthDekad() {
+    const Y = window.TyYearSim;
+    if (!Y || !state.yearSim) return { month: 7, dekad: 2 };
+    // hours 对应“当前时刻”；week 尚未 step 时用 hours 推
+    const week = Math.min(Y.WEEKS_PER_YEAR - 1, Math.floor((state.hours || 0) / Y.HOURS_PER_WEEK));
+    return { month: Y.monthFromWeek(week), dekad: Y.dekadFromWeek(week) };
+  }
+
+  function cfgFromUIYearAware() {
+    const cfg = cfgFromUI();
+    if (state.yearMode) {
+      const md = yearMonthDekad();
+      cfg.steerMonth = md.month;
+      cfg.steerDekad = md.dekad;
+      // 无该月旬真实风场时 physics 会回退默认引导
+      cfg.steerPattern = 'clim';
+    }
+    return cfg;
+  }
+
+  function applyYearEnvironment() {
+    const Y = window.TyYearSim;
+    if (!Y || !state.yearSim) return;
+    const md = yearMonthDekad();
+    const base = G.fugenForMonth(md.month, md.dekad, 'clim');
+    state.fugen = Y.applyAnomalyToFugen(
+      base,
+      state.yearSim.ridgeSouthAnom,
+      state.yearSim.ridgeEastAnom
+    );
+    state.ridgeLatOffset = 0;
+    state.selectedFugen = null;
+    // 海温跟当前月（气候场；全年是新编年）
+    const S = window.TySst;
+    if (S) S.setActive(md.month, null);
+    // 同步侧栏月份显示（仅 6–10 有选项时夹紧；其它月保持原值不强迫）
+    const monthEl = document.getElementById('fugenMonth');
+    if (monthEl && md.month >= 6 && md.month <= 10) {
+      monthEl.value = String(md.month);
+    }
+    const dekadEl = document.getElementById('fugenDekad');
+    if (dekadEl) dekadEl.value = String(md.dekad);
+    redrawColdHigh();
+    redrawFugen();
+    redrawSteer();
+    redrawSst();
+    // 已有台风：刷新各自空圈
+    state.members.forEach(function (m) {
+      if (!m.alive) return;
+      m.hole = P.ensureBirthHole(m.lon, m.lat, m.vmax, state.fugen);
+    });
+  }
+
+  function redrawColdHigh() {
+    layerGroups.coldHigh.clearLayers();
+    if (!state.yearMode || !state.yearSim) {
+      if (map.hasLayer(layerGroups.coldHigh)) map.removeLayer(layerGroups.coldHigh);
+      return;
+    }
+    if (!map.hasLayer(layerGroups.coldHigh)) layerGroups.coldHigh.addTo(map);
+    const Y = window.TyYearSim;
+    const ring = Y.coldHighRing(state.yearSim);
+    const latlngs = ring.map(function (p) { return [p[1], p[0]]; });
+    L.polygon(latlngs, {
+      color: '#2874a6',
+      weight: 1.5,
+      fillColor: '#5dade2',
+      fillOpacity: 0.18 + state.yearSim.coldIntensity * 0.22,
+      opacity: 0.75,
+      interactive: false,
+      className: 'cold-high-fill'
+    }).addTo(layerGroups.coldHigh);
+  }
+
+  function spawnYearMember(born) {
+    const lon = born.lon;
+    const lat = born.lat;
+    const vmax = born.vmax;
+    const hole = P.ensureBirthHole(lon, lat, vmax, state.fugen);
+    let birthU = -3, birthV = 1.5;
+    try {
+      const st0 = P.steeringAt(lon, lat, cfgFromUIYearAware(), state.fugen, hole);
+      birthU = st0.u || birthU;
+      birthV = st0.v || birthV;
+    } catch (e) { /* keep defaults */ }
+    const main = {
+      lon: lon,
+      lat: lat,
+      vmax: vmax,
+      alive: true,
+      track: [{ lon: lon, lat: lat, vmax: vmax, t: state.hours, u: birthU, v: birthV }],
+      phase: '自动生成',
+      sst: born.sst != null ? born.sst : G.getSst(lon, lat, state.sstRegions),
+      u: birthU,
+      v: birthV,
+      arcLat0: null,
+      sAcc: 0,
+      cfgPerturb: null,
+      etTimerHours: 0,
+      endReason: null,
+      etLon: null,
+      etLat: null,
+      etT: null,
+      etReason: null,
+      hole: hole,
+      autoName: born.name || ('自动' + (born.serial || '')),
+      yearSpawned: true
+    };
+    state.members.push(main);
+    return main;
+  }
+
+  function tryYearGenesisNow() {
+    const Y = window.TyYearSim;
+    if (!Y || !state.yearSim) return [];
+    const S = window.TySst;
+    const born = Y.tryGenesis(state.yearSim, {
+      getSst: function (lon, lat) {
+        if (S) return S.getSst(lon, lat);
+        return G.getSst(lon, lat, state.sstRegions);
+      },
+      inFugenSolid: function (lon, lat) {
+        return G.inFugenSolid(lon, lat, state.fugen, null);
+      },
+      existing: state.members,
+      fugen: state.fugen,
+      maxNew: 2,
+      aliveCap: 5
+    });
+    const out = [];
+    for (let i = 0; i < born.length; i++) out.push(spawnYearMember(born[i]));
+    return out;
+  }
+
+  function redrawYearStorms() {
+    clearYearStormLayers();
+    clearStormRefs();
+    state.members.forEach(function (m, idx) {
+      const track = m.track || [];
+      if (track.length >= 2) {
+        const latlngs = track.map(function (p) { return [p.lat, p.lon]; });
+        const color = m.alive ? '#2980b9' : '#7f8c8d';
+        const pl = L.polyline(latlngs, {
+          color: color,
+          weight: idx === 0 ? 2.5 : 2,
+          opacity: m.alive ? 0.9 : 0.55,
+          pane: 'tracks'
+        }).addTo(layerGroups.track);
+        yearStormLayers.push({ track: pl });
+      }
+      if (m.alive || (m.endReason === P.ET_END_REASON)) {
+        const marker = L.marker([m.lat, m.lon], {
+          icon: stormIcon(),
+          pane: 'tracks',
+          opacity: m.alive ? 1 : 0.7
+        }).bindTooltip(m.autoName || ('台风' + (idx + 1)), { permanent: false })
+          .addTo(layerGroups.storm);
+        yearStormLayers.push({ marker: marker });
+      }
+      if (m.endReason === P.ET_END_REASON && m.etLat != null) {
+        const et = L.circleMarker([m.etLat, m.etLon], {
+          radius: 6,
+          color: '#6c3483',
+          fillColor: '#af7ac5',
+          fillOpacity: 0.85,
+          weight: 2,
+          pane: 'tracks'
+        }).bindTooltip('转为温带气旋', { permanent: false })
+          .addTo(layerGroups.storm);
+        yearStormLayers.push({ et: et });
+      }
+    });
+    // 主洞：跟第一个还活着的台风
+    const live = state.members.find(function (m) { return m.alive; });
+    state.hole = live && live.hole ? live.hole : null;
+    updateHoleVisualInPlace();
+  }
+
+  function advanceYearWeekIfNeeded() {
+    const Y = window.TyYearSim;
+    if (!Y || !state.yearSim) return false;
+    const targetWeek = Math.floor(state.hours / Y.HOURS_PER_WEEK);
+    let changed = false;
+    while (state.yearSim.week < targetWeek && state.yearSim.week < Y.WEEKS_PER_YEAR) {
+      Y.stepWeek(state.yearSim);
+      applyYearEnvironment();
+      tryYearGenesisNow();
+      changed = true;
+    }
+    return changed;
+  }
+
+  function tickYear() {
+    if (!state.running || state.paused || !state.yearMode) return;
+    const Y = window.TyYearSim;
+    if (!Y || !state.yearSim) return;
+
+    const dt = YEAR_DT_HOURS;
+    state.hours += dt;
+
+    const envChanged = advanceYearWeekIfNeeded();
+
+    const cfg = cfgFromUIYearAware();
+    for (let i = 0; i < state.members.length; i++) {
+      const m = state.members[i];
+      if (!m.alive) continue;
+      if (m.hole) {
+        P.updateHole(m.hole, m.lon, m.lat, m.vmax);
+        const stillInParent = state.fugen.some(function (f) {
+          return f.id === m.hole.fugenId && G.pointInRing(m.lon, m.lat, f.ring);
+        });
+        if (!stillInParent && !G.inFugenSolid(m.lon, m.lat, state.fugen, null)) {
+          const parent = state.fugen.find(function (f) { return f.id === m.hole.fugenId; });
+          if (parent && !G.pointInRing(m.lon, m.lat, parent.ring)) {
+            m.hole = null;
+          }
+        }
+      } else {
+        m.hole = P.ensureBirthHole(m.lon, m.lat, m.vmax, state.fugen);
+      }
+      P.stepMember(m, dt, cfg, state.fugen, state.sstRegions, m.hole);
+    }
+
+    // 丢掉消亡很久的残骸，避免图层过多（保留最近轨迹）
+    if (state.members.length > 12) {
+      const alive = state.members.filter(function (m) { return m.alive; });
+      const dead = state.members.filter(function (m) { return !m.alive; });
+      state.members = alive.concat(dead.slice(-6));
+    }
+
+    redrawYearStorms();
+    if (envChanged) {
+      redrawColdHigh();
+      redrawSteerThrottled();
+    }
+    updateStatus();
+
+    if (state.yearSim.week >= Y.WEEKS_PER_YEAR || state.hours >= Y.WEEKS_PER_YEAR * Y.HOURS_PER_WEEK) {
+      stopSim();
+      const clock = document.getElementById('clockBar');
+      if (clock) clock.textContent += ' · 全年结束';
+    }
+  }
+
+  function exitYearMode(opts) {
+    opts = opts || {};
+    state.yearMode = false;
+    state.yearSim = null;
+    state._yearLastWeek = -1;
+    clearYearStormLayers();
+    layerGroups.coldHigh.clearLayers();
+    if (map.hasLayer(layerGroups.coldHigh)) map.removeLayer(layerGroups.coldHigh);
+    setYearModeUi(false);
+    if (!opts.silentReset) {
+      // 回到普通 7 月气候副高，不自动开跑
+      const monthEl = document.getElementById('fugenMonth');
+      if (monthEl) monthEl.value = '7';
+      applyFugenMonth(false);
+    }
+  }
+
+  function startYearSim() {
+    const Y = window.TyYearSim;
+    if (!Y) {
+      console.warn('TyYearSim missing');
+      return;
+    }
+    if (state.mode === 'history') exitHistoryMode();
+
+    stopSim();
+    clearSimMatch();
+    closeIntroPanel();
+    clearYearStormLayers();
+    clearStormRefs();
+
+    state.yearMode = true;
+    state.yearSim = Y.create((Date.now() ^ (Math.random() * 0xffffffff)) >>> 0);
+    state.hours = 0;
+    state.members = [];
+    state.hole = null;
+    state.scrubIndex = null;
+    state.ridgeLatOffset = 0;
+    state._yearLastWeek = -1;
+
+    setYearModeUi(true);
+    applyYearEnvironment();
+    // 第 0 周也尝试生成（冬春很少）
+    tryYearGenesisNow();
+    redrawYearStorms();
+    updateStatus();
+
+    state.running = true;
+    state.paused = false;
+    document.getElementById('btnStart').disabled = true;
+    document.getElementById('btnPause').disabled = false;
+    document.getElementById('btnPause').textContent = '暂停';
+
+    if (state.timer) clearInterval(state.timer);
+    // 稍快：约 45ms/帧 × 6h → 一年 ~65s；可接受
+    state.timer = setInterval(tickYear, 45);
+  }
+
+  function jumpYearToWeek(week) {
+    const Y = window.TyYearSim;
+    if (!Y || !state.yearMode || !state.yearSim) return null;
+    week = Math.max(0, Math.min(Y.WEEKS_PER_YEAR, week | 0));
+    // 快进环境与生成；台风用较大步长粗推进以保持“有路径”
+    while (state.yearSim.week < week) {
+      const nextHours = (state.yearSim.week + 1) * Y.HOURS_PER_WEEK;
+      // 先推进本周内台风
+      const cfg = cfgFromUIYearAware();
+      while (state.hours + YEAR_DT_HOURS <= nextHours) {
+        state.hours += YEAR_DT_HOURS;
+        for (let i = 0; i < state.members.length; i++) {
+          const m = state.members[i];
+          if (!m.alive) continue;
+          if (m.hole) P.updateHole(m.hole, m.lon, m.lat, m.vmax);
+          else m.hole = P.ensureBirthHole(m.lon, m.lat, m.vmax, state.fugen);
+          P.stepMember(m, YEAR_DT_HOURS, cfg, state.fugen, state.sstRegions, m.hole);
+        }
+      }
+      state.hours = nextHours;
+      Y.stepWeek(state.yearSim);
+      applyYearEnvironment();
+      tryYearGenesisNow();
+    }
+    if (state.members.length > 12) {
+      const alive = state.members.filter(function (m) { return m.alive; });
+      const dead = state.members.filter(function (m) { return !m.alive; });
+      state.members = alive.concat(dead.slice(-6));
+    }
+    redrawYearStorms();
+    redrawColdHigh();
+    updateStatus();
+    return {
+      week: state.yearSim.week,
+      members: state.members.length,
+      alive: state.members.filter(function (m) { return m.alive; }).length,
+      cold: state.yearSim.coldIntensity,
+      south: state.yearSim.ridgeSouthAnom,
+      phase: state.yearSim.phase
+    };
+  }
+
+  // 调试 / 截图
+  window.__tyYearDebug = {
+    start: startYearSim,
+    jumpToWeek: jumpYearToWeek,
+    getState: function () {
+      return {
+        yearMode: state.yearMode,
+        hours: state.hours,
+        week: state.yearSim ? state.yearSim.week : null,
+        phase: state.yearSim ? state.yearSim.phase : null,
+        cold: state.yearSim ? state.yearSim.coldIntensity : null,
+        south: state.yearSim ? state.yearSim.ridgeSouthAnom : null,
+        members: state.members.length,
+        alive: state.members.filter(function (m) { return m.alive; }).length,
+        spawnedTotal: state.yearSim ? state.yearSim.spawnedTotal : 0
+      };
+    }
+  };
 
   // —— 事件 ——
   map.on('zoomend', function () {
@@ -1665,6 +2105,7 @@
 
   map.on('click', function (e) {
     if (state.mode === 'history') return;
+    if (state.yearMode) return; // 全年模式不手动点放
     if (state._draggingBlock || state._draggingVertex) return;
     if (state.running && !state.paused) return;
     const lon = e.latlng.lng;
@@ -1679,6 +2120,20 @@
   document.getElementById('btnStart').onclick = startSim;
   document.getElementById('btnPause').onclick = pauseSim;
   document.getElementById('btnReset').onclick = resetSim;
+  (function wireYearSimBtn() {
+    const btn = document.getElementById('btnYearSim');
+    if (!btn) return;
+    btn.onclick = function () {
+      if (state.yearMode) {
+        stopSim();
+        exitYearMode({});
+        placeStorm(state.lastPlace.lon || 140, state.lastPlace.lat || 15);
+        updateStatus();
+        return;
+      }
+      startYearSim();
+    };
+  })();
 
   (function wireTimelineScrub() {
     const range = document.getElementById('scrubRange');
@@ -2303,6 +2758,10 @@
 
   function enterHistoryMode() {
     if (state.mode === 'history') return;
+    if (state.yearMode) {
+      stopSim();
+      exitYearMode({ silentReset: true });
+    }
     stopSim();
     clearSimMatch();
     closeIntroPanel();

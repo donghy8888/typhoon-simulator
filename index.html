@@ -6,7 +6,7 @@
   <title>西北太平洋台风模拟器</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
-  <link rel="stylesheet" href="css/style.css?v=20261205c" />
+  <link rel="stylesheet" href="css/style.css?v=20261216a" />
 </head>
 <body>
   <header class="site-header">
@@ -60,6 +60,10 @@
           <button type="button" class="secondary" id="btnPause" disabled>暂停</button>
           <button type="button" class="secondary" id="btnReset">重置</button>
         </div>
+        <div class="btn-row tight">
+          <button type="button" class="secondary" id="btnYearSim" title="从1月起按周推进气压与自动生成台风">全年模拟</button>
+        </div>
+        <p class="hint year-sim-hint" id="yearSimHint">全年：按星期推进冷空气与副高，自动生成台风（新编一年）</p>
         <div class="timeline-scrub" id="timelineScrub">
           <div class="timeline-head">
             <label for="scrubRange">时间轴</label>
@@ -199,6 +203,7 @@
         <div class="legend-title">图例</div>
         <div class="legend-sec legend-sim-only">环境场</div>
         <div class="legend-sim-only"><span class="swatch" style="background:#d35400;opacity:0.55"></span>副热带高压</div>
+        <div class="legend-sim-only legend-year-only" id="legendColdHigh" hidden><span class="swatch" style="background:#5dade2;opacity:0.45"></span>冷高压（示意）</div>
         <div class="legend-sim-only"><span class="swatch" style="background:linear-gradient(90deg,#1e5aa0,#f5c542,#dc3c32);opacity:0.85"></span>海温场</div>
         <div class="legend-sim-only"><span class="swatch" style="background:transparent;border:2px solid #d68910"></span>SST 26.5℃</div>
         <div class="legend-sim-only"><span class="swatch" style="background:transparent;border:2px solid #922b21"></span>SST 28℃</div>
@@ -224,21 +229,22 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
           integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="js/land-mask-data.js?v=20261205c"></script>
-  <script src="js/mountain-data.js?v=20261205c"></script>
-  <script src="js/taiwan-elev-data.js?v=20261205c"></script>
-  <script src="js/sst-clim-data.js?v=20261205c"></script>
-  <script src="js/sst-2025-data.js?v=20261205c"></script>
-  <script src="js/sst-2026-data.js?v=20261205c"></script>
-  <script src="js/sst.js?v=20261205c"></script>
-  <script src="js/geo.js?v=20261205c"></script>
-  <script src="js/steer-dekad-data.js?v=20261205c"></script>
-  <script src="js/steer-year-2025.js?v=20261205c"></script>
-  <script src="js/steer-year-2026.js?v=20261205c"></script>
-  <script src="js/physics.js?v=20261205c"></script>
-  <script src="js/typhoon-names-zh.js?v=20261205c"></script>
-  <script src="js/typhoon-intros.js?v=20261205c"></script>
-  <script src="js/history.js?v=20261205c"></script>
-  <script src="js/app.js?v=20261205c"></script>
+  <script src="js/land-mask-data.js?v=20261216a"></script>
+  <script src="js/mountain-data.js?v=20261216a"></script>
+  <script src="js/taiwan-elev-data.js?v=20261216a"></script>
+  <script src="js/sst-clim-data.js?v=20261216a"></script>
+  <script src="js/sst-2025-data.js?v=20261216a"></script>
+  <script src="js/sst-2026-data.js?v=20261216a"></script>
+  <script src="js/sst.js?v=20261216a"></script>
+  <script src="js/geo.js?v=20261216a"></script>
+  <script src="js/steer-dekad-data.js?v=20261216a"></script>
+  <script src="js/steer-year-2025.js?v=20261216a"></script>
+  <script src="js/steer-year-2026.js?v=20261216a"></script>
+  <script src="js/physics.js?v=20261216a"></script>
+  <script src="js/typhoon-names-zh.js?v=20261216a"></script>
+  <script src="js/typhoon-intros.js?v=20261216a"></script>
+  <script src="js/history.js?v=20261216a"></script>
+  <script src="js/year-sim.js?v=20261216a"></script>
+  <script src="js/app.js?v=20261216a"></script>
 </body>
 </html>

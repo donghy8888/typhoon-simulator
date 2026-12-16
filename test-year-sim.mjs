@@ -143,8 +143,8 @@ for (let w = 0; w < 52; w++) {
     inFugenSolid: (lon, lat) => G.inFugenSolid(lon, lat, fugen, null),
     existing: members,
     fugen,
-    maxNew: 2,
-    aliveCap: 5
+    maxNew: 3,
+    aliveCap: 7
   });
   for (const b of born) {
     members.push({ lon: b.lon, lat: b.lat, alive: true, age: 0, vmax: b.vmax });
@@ -237,8 +237,8 @@ function runYears(enso, nYears) {
         isLand: (lon, lat) => G.isLand(lon, lat),
         existing: members,
         fugen,
-        maxNew: 2,
-        aliveCap: 5
+        maxNew: 3,
+        aliveCap: 7
       });
       for (const bgen of born) {
         members.push({ lon: bgen.lon, lat: bgen.lat, alive: true, age: 0 });
@@ -343,5 +343,55 @@ ok('Dec no dekad field', !Y.steerPatternAvailable('east_ret', 12, 1));
   } catch (e) { threw = true; }
   ok('Jan steering with pattern does not throw', !threw);
 }
+
+
+// —— 全年生成数量接近真实西北太平洋水平（年均约 26–32 个）——
+function annualCount(enso, nYears) {
+  let tot = 0;
+  const byMonth = {};
+  const lons = [];
+  let land = 0, cold = 0;
+  for (let seed = 1; seed <= nYears; seed++) {
+    const ys = Y.create(seed * 7919, enso);
+    const members = [];
+    for (let w = 0; w <= 52; w++) {
+      const month = w === 0 ? 1 : ys.history[ys.history.length - 1].month;
+      S.setActive(month, null);
+      const bias = Y.ensoRidgeBias(enso);
+      const fugen = Y.applyAnomalyToFugen(G.fugenForMonth(month, 2, 'clim'), ys.ridgeSouthAnom + bias.south, ys.ridgeEastAnom + bias.east);
+      for (const m of members) { if (!m.alive) continue; m.age++; if (m.age > 3) m.alive = false; }
+      const born = Y.tryGenesis(ys, {
+        getSst: (lon, lat) => S.getSst(lon, lat),
+        isLand: (lon, lat) => G.isLand(lon, lat),
+        existing: members, fugen, maxNew: 3, aliveCap: 7
+      });
+      for (const b of born) {
+        members.push({ lon: b.lon, lat: b.lat, alive: true, age: 0 });
+        byMonth[month] = (byMonth[month] || 0) + 1;
+        lons.push(b.lon);
+        if (G.isLand(b.lon, b.lat)) land++;
+        if (!(b.sst >= 26.5)) cold++;
+      }
+      if (w < 52) Y.stepWeek(ys);
+    }
+    tot += ys.spawnedTotal;
+  }
+  const per = {};
+  for (let m = 1; m <= 12; m++) per[m] = +(((byMonth[m] || 0) / nYears).toFixed(2));
+  return { enso, avg: +(tot / nYears).toFixed(2), per, meanLon: +(lons.reduce((a, b) => a + b, 0) / lons.length).toFixed(1), land, cold };
+}
+const acN = annualCount('neutral', 60);
+const acO = annualCount('nino', 60);
+const acA = annualCount('nina', 60);
+for (const ac of [acN, acO, acA]) console.log('ANNUAL', JSON.stringify(ac));
+for (const ac of [acN, acO, acA]) {
+  ok('annual genesis 26-32 (' + ac.enso + ')', ac.avg >= 26 && ac.avg <= 32, ac.avg);
+  const winter = ac.per[1] + ac.per[2] + ac.per[3] + ac.per[4];
+  const peak = ac.per[7] + ac.per[8] + ac.per[9] + ac.per[10];
+  ok('seasonality: Jan-Apr sparse, Jul-Oct peak (' + ac.enso + ')', winter < 3.5 && peak > winter * 4 && peak > ac.avg * 0.5, { winter, peak });
+  ok('no land / cold genesis (' + ac.enso + ')', ac.land === 0 && ac.cold === 0, ac);
+}
+ok('annual: nino mean lon east of neutral', acO.meanLon > acN.meanLon + 4, { nino: acO.meanLon, neutral: acN.meanLon });
+ok('annual: nina mean lon west of neutral', acA.meanLon < acN.meanLon - 4, { nina: acA.meanLon, neutral: acN.meanLon });
 
 console.log('OK', passed, 'tests');

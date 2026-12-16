@@ -1869,8 +1869,8 @@
       },
       existing: state.members,
       fugen: state.fugen,
-      maxNew: 2,
-      aliveCap: 5
+      maxNew: 3,
+      aliveCap: 7
     });
     const out = [];
     for (let i = 0; i < born.length; i++) out.push(spawnYearMember(born[i]));

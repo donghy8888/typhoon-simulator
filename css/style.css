@@ -873,3 +873,11 @@ body.mode-year #timelineScrub {
   color: #fff;
   border-color: #17466a;
 }
+
+/* 全年模拟：隐藏只用于手动模拟的面板（初始条件 / 手动副高 / 冷空气 / 单台风时间轴） */
+body.year-mode-active:not(.mode-history) #panel-init,
+body.year-mode-active:not(.mode-history) #panel-fugen,
+body.year-mode-active:not(.mode-history) #panel-cold,
+body.year-mode-active:not(.mode-history) #timelineScrub {
+  display: none;
+}

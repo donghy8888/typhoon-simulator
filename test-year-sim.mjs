@@ -22,6 +22,7 @@ for (const f of [
   'js/sst.js',
   'js/land-mask-data.js',
   'js/mountain-data.js',
+  'js/steer-dekad-data.js',
   'js/geo.js',
   'js/physics.js',
   'js/year-sim.js'
@@ -273,5 +274,74 @@ ok('nino higher share east of 155E', stNino.east155Share > stNeutral.east155Shar
 ok('no genesis on land', stNeutral.onLand + stNino.onLand + stNina.onLand === 0);
 ok('nino ridge south of neutral (summer)', stNino.summerRidgeLat < stNeutral.summerRidgeLat - 0.8, { nino: stNino.summerRidgeLat, neutral: stNeutral.summerRidgeLat });
 ok('nina ridge north of neutral (summer)', stNina.summerRidgeLat > stNeutral.summerRidgeLat + 0.8, { nina: stNina.summerRidgeLat, neutral: stNeutral.summerRidgeLat });
+
+
+// —— 全年动态引导风型切换 ——
+const legal = new Set();
+{
+  const DK = sandbox.STEER_DEKADS.dekads;
+  for (const k of Object.keys(DK)) for (const p of DK[k].patterns) legal.add(p.key);
+}
+ok('legal pattern ids loaded', legal.has('clim') && legal.has('west_ext') && legal.has('east_ret') && legal.has('north_shift'), [...legal]);
+
+function patternStats(enso, nYears) {
+  const counts = {};
+  let switches = 0, illegal = 0, yearsMulti = 0;
+  const runs = [];
+  const seqs = [];
+  for (let seed = 1; seed <= nYears; seed++) {
+    const ys = Y.create(seed * 104729, enso);
+    const seq = [ys.steerPattern];
+    for (let w = 0; w < 52; w++) { Y.stepWeek(ys); seq.push(ys.steerPattern); }
+    seqs.push(seq);
+    for (const k of seq) { counts[k] = (counts[k] || 0) + 1; if (!legal.has(k)) illegal++; }
+    let sw = 0, r = 1;
+    for (let i = 1; i < seq.length; i++) {
+      if (seq[i] !== seq[i - 1]) { sw++; runs.push(r); r = 1; } else r++;
+    }
+    runs.push(r);
+    switches += sw;
+    if (new Set(seq).size >= 3) yearsMulti++;
+  }
+  runs.sort((a, b) => a - b);
+  return { enso, counts, avgSwitches: +(switches / nYears).toFixed(1), illegal, yearsMultiShare: +(yearsMulti / nYears).toFixed(2), runMedian: runs[Math.floor(runs.length / 2)], seq0: seqs[0].join(',') };
+}
+const psN = patternStats('neutral', 60);
+const psO = patternStats('nino', 60);
+const psA = patternStats('nina', 60);
+for (const ps of [psN, psO, psA]) console.log('PATTERN', JSON.stringify(ps));
+for (const ps of [psN, psO, psA]) {
+  ok('pattern ids legal (' + ps.enso + ')', ps.illegal === 0, ps);
+  ok('multiple pattern switches per year (' + ps.enso + ')', ps.avgSwitches >= 6, ps);
+  ok('most years see >=3 pattern types (' + ps.enso + ')', ps.yearsMultiShare >= 0.8, ps);
+  ok('pattern persistence median 1-4 weeks (' + ps.enso + ')', ps.runMedian >= 1 && ps.runMedian <= 4, ps);
+}
+ok('neutral uses all four patterns', ['clim', 'west_ext', 'east_ret', 'north_shift'].every(k => psN.counts[k] > 0), psN.counts);
+ok('nino tendency: west_ext more than neutral', (psO.counts.west_ext || 0) > (psN.counts.west_ext || 0), { nino: psO.counts, neutral: psN.counts });
+ok('nina tendency: north_shift more than neutral', (psA.counts.north_shift || 0) > (psN.counts.north_shift || 0), { nina: psA.counts, neutral: psN.counts });
+
+// 6–10 月有真实旬风场；1–5 / 11–12 月无旬风场 → 回退
+ok('Jul-2 west_ext available', Y.steerPatternAvailable('west_ext', 7, 2));
+ok('Oct-3 north_shift available', Y.steerPatternAvailable('north_shift', 10, 3));
+ok('Jan no dekad field', !Y.steerPatternAvailable('west_ext', 1, 2) && !Y.steerPatternAvailable('clim', 1, 2));
+ok('Dec no dekad field', !Y.steerPatternAvailable('east_ret', 12, 1));
+
+// 物理：不同风型在黄线以南给出不同引导（确认风型确实生效）
+{
+  S.setActive(7, null);
+  const fugen = G.fugenForMonth(7, 2, 'clim');
+  const dirs = {};
+  for (const key of ['clim', 'west_ext', 'east_ret', 'north_shift']) {
+    const st = P.steeringAt(135, 15, { steerU: -3, steerV: 1.5, westerlyU: 8, betaStrength: 1, steerMonth: 7, steerDekad: 2, steerPattern: key }, fugen, null);
+    dirs[key] = [+st.u.toFixed(2), +st.v.toFixed(2)];
+  }
+  console.log('STEER_DIRS', JSON.stringify(dirs));
+  ok('pattern changes steering (west_ext vs clim)', dirs.west_ext[0] !== dirs.clim[0] || dirs.west_ext[1] !== dirs.clim[1], dirs);
+  let threw = false;
+  try {
+    P.steeringAt(135, 15, { steerU: -3, steerV: 1.5, westerlyU: 8, betaStrength: 1, steerMonth: 1, steerDekad: 2, steerPattern: 'west_ext' }, G.fugenForMonth(1, 2, 'clim'), null);
+  } catch (e) { threw = true; }
+  ok('Jan steering with pattern does not throw', !threw);
+}
 
 console.log('OK', passed, 'tests');

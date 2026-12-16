@@ -949,7 +949,8 @@
   function redrawSteer() {
     redrawGuideLines();
     layerGroups.steer.clearLayers();
-    const cfg = cfgFromUI();
+    // 全年模式：箭头用当前模拟月份/旬与当前周动态风型
+    const cfg = (state.yearMode && state.yearSim) ? cfgFromUIYearAware() : cfgFromUI();
     // 复用模块级 steerRenderer，切勿每次 new L.canvas()
     const canvas = steerRenderer;
 
@@ -1443,7 +1444,7 @@
       const phaseMap = { quiet: '平稳', outbreak: '冷空气南下', rebound: '副高反攻' };
       const phaseZh = phaseMap[state.yearSim.phase] || state.yearSim.phase;
       const ensoZh = Y.ensoLabel ? Y.ensoLabel(state.yearSim.enso) : '中性';
-      clock.textContent = '全年：' + label + ' · ' + ensoZh + ' · ' + phaseZh +
+      clock.textContent = '全年：' + label + ' · ' + ensoZh + ' · 风型：' + yearSteerPatternLabel() + ' · ' + phaseZh +
         ' · 台风 ' + alive + '/' + state.members.length + extra;
       return;
     }
@@ -1708,6 +1709,7 @@
 
   function setYearModeUi(on) {
     document.body.classList.toggle('mode-year', !!on);
+    document.body.classList.toggle('year-mode-active', !!on);
     const hint = document.getElementById('yearSimHint');
     if (hint) hint.hidden = !on;
     const ensoBox = document.getElementById('yearEnsoBox');
@@ -1752,10 +1754,30 @@
       const md = yearMonthDekad();
       cfg.steerMonth = md.month;
       cfg.steerDekad = md.dekad;
-      // 无该月旬真实风场时 physics 会回退默认引导
-      cfg.steerPattern = 'clim';
+      // 全年动态引导风型：用当前周的风型；该月/旬没有对应 NCEP 旬风场时（1–5、11–12 月）回退气候平均
+      cfg.steerPattern = yearSteerPatternApplied();
+      // 全年是新编年：不用侧栏真实年份风型
+      cfg.steerYear = null;
     }
     return cfg;
+  }
+
+  /** 当前周全年模拟风型（若该旬无此风型真实数据则回退 clim） */
+  function yearSteerPatternApplied() {
+    const Y = window.TyYearSim;
+    if (!Y || !state.yearSim) return 'clim';
+    const key = state.yearSim.steerPattern || 'clim';
+    const md = yearMonthDekad();
+    if (Y.steerPatternAvailable && !Y.steerPatternAvailable(key, md.month, md.dekad)) return 'clim';
+    return key;
+  }
+
+  function yearSteerPatternLabel() {
+    const Y = window.TyYearSim;
+    const key = yearSteerPatternApplied();
+    const name = Y && Y.steerPatternName ? Y.steerPatternName(key) : key;
+    const want = state.yearSim ? (state.yearSim.steerPattern || 'clim') : 'clim';
+    return key !== want ? name + '（该月无旬风场）' : name;
   }
 
   function applyYearEnvironment() {
@@ -2090,6 +2112,7 @@
     syncEnsoButtons();
     if (state.yearMode && state.yearSim) {
       state.yearSim.enso = k;
+      if (Y.updateSteerPattern) Y.updateSteerPattern(state.yearSim);
       applyYearEnvironment();
       redrawYearStorms();
       updateStatus();
@@ -2166,6 +2189,9 @@
         intensityMarks: stormRefs.intensityMarks.length,
         enso: state.yearSim ? state.yearSim.enso : state.yearEnso,
         guideLayers: layerGroups.guides.getLayers().length,
+        steerPattern: state.yearSim ? state.yearSim.steerPattern : null,
+        steerApplied: state.yearMode ? yearSteerPatternApplied() : null,
+        patternHistory: state.yearSim ? state.yearSim.history.map(function (h) { return h.pattern; }) : null,
         guidePts: state._guideLinePts ? state._guideLinePts.edge.length : 0,
         spawned: state.members.map(function (m) { return { lon: m.track && m.track[0] ? m.track[0].lon : m.lon, lat: m.track && m.track[0] ? m.track[0].lat : m.lat }; })
       };

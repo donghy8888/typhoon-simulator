@@ -140,7 +140,7 @@
 
   function create(seed, enso) {
     var s = seed == null ? (Date.now() & 0xffffffff) : (seed >>> 0);
-    return {
+    var ys0 = {
       seed: s,
       enso: normalizeEnso(enso),
       rng: mulberry32(s),
@@ -153,8 +153,15 @@
       ridgeEastAnom: 0,  // ° 正=西界东撤
       stormSerial: 0,
       spawnedTotal: 0,
-      history: [] // {week, phase, cold, south, east, spawned}
+      history: [], // {week, phase, cold, south, east, spawned, pattern}
+      /** 当前引导风型（项目真实风型 ID）与已持续周数、本次计划持续周数（1–3） */
+      steerPattern: 'clim',
+      steerPatternName: STEER_PATTERN_NAMES.clim,
+      steerPatternWeeks: 0,
+      steerPatternHold: 1 + Math.floor(mulberry32(s ^ 0x9e3779b9)() * 3)
     };
+    updateSteerPattern(ys0);
+    return ys0;
   }
 
   function clamp(v, a, b) {
@@ -235,6 +242,8 @@
       east: ys.ridgeEastAnom,
       spawned: 0
     };
+    updateSteerPattern(ys);
+    snap.pattern = ys.steerPattern;
     ys.history.push(snap);
 
     ys.week += 1;
@@ -406,6 +415,85 @@
   }
 
 
+
+  /**
+   * 项目里真实存在的引导风型（STEER_DEKADS 6–10 月各旬）：
+   *   clim 气候平均（1991–2020） | west_ext 副高强西伸 | east_ret 副高东退偏弱
+   *   south_shift 脊线偏南 | ridge_break 副高断裂/双环 | north_shift 副高偏北
+   * 全年模拟动态切换只用其中四种形态：强西伸 / 偏北 / 东退 / 气候平均。
+   */
+  var STEER_PATTERN_NAMES = {
+    clim: '气候平均',
+    west_ext: '副高强西伸',
+    east_ret: '副高东退偏弱',
+    south_shift: '脊线偏南',
+    ridge_break: '副高断裂/双环',
+    north_shift: '副高偏北'
+  };
+  var YEAR_STEER_PATTERNS = ['clim', 'west_ext', 'north_shift', 'east_ret'];
+
+  function steerPatternName(key) {
+    return STEER_PATTERN_NAMES[key] || STEER_PATTERN_NAMES.clim;
+  }
+
+  /** 该风型在当前月/旬是否有真实 NCEP 旬风场 */
+  function steerPatternAvailable(key, month, dekad) {
+    var W = (typeof window !== 'undefined') ? window : global;
+    var DK = W && W.STEER_DEKADS;
+    var rec = DK && DK.dekads ? DK.dekads[month + '-' + dekad] : null;
+    if (!rec || !Array.isArray(rec.patterns)) return false;
+    for (var i = 0; i < rec.patterns.length; i++) if (rec.patterns[i].key === key) return true;
+    return false;
+  }
+
+  /**
+   * 按当前副高形态（含 ENSO 平均偏移）+ 相位 给出本周“想要”的风型。
+   *  south 正=偏南；east 正=西界东撤（负=西伸）。
+   */
+  function desiredSteerPattern(ys) {
+    var bias = ensoRidgeBias(ys.enso);
+    var south = (ys.ridgeSouthAnom || 0) + 0.5 * bias.south;
+    var east = (ys.ridgeEastAnom || 0) + 0.5 * bias.east;
+    var westExt = -east;
+    if (east >= 3.0) return 'east_ret';
+    if (south >= 2.0) return 'west_ext';
+    if (south <= -0.5) return 'north_shift';
+    if (westExt >= 1.0) return 'west_ext';
+    if (ys.phase === 'rebound' && south <= 1.0) return 'north_shift';
+    if (ys.phase === 'outbreak' && south >= 1.2) return 'west_ext';
+    return 'clim';
+  }
+
+  /**
+   * 更新当前引导风型：有持续性（每次切换后保持 1–3 周），到期后再看形态是否需要切换。
+   * 另：若当前形态与风型明显矛盾（如东退却仍是强西伸），至少持续 1 周后允许提前切换。
+   */
+  function updateSteerPattern(ys) {
+    if (!ys) return 'clim';
+    var want = desiredSteerPattern(ys);
+    var cur = ys.steerPattern || 'clim';
+    if (ys.steerPatternWeeks == null) ys.steerPatternWeeks = 0;
+    if (!ys.steerPatternHold) ys.steerPatternHold = 1 + Math.floor(ys.rng() * 3);
+    var held = ys.steerPatternWeeks;
+    var conflict = false;
+    if (cur !== want) {
+      // 明显矛盾：当前风型与目标属于相反形态
+      if ((cur === 'west_ext' && (want === 'east_ret' || want === 'north_shift')) ||
+          (cur === 'east_ret' && want === 'west_ext') ||
+          (cur === 'north_shift' && want === 'west_ext')) conflict = true;
+    }
+    if (cur !== want && (held >= ys.steerPatternHold || (conflict && held >= 1))) {
+      ys.steerPattern = want;
+      ys.steerPatternWeeks = 1;
+      ys.steerPatternHold = 1 + Math.floor(ys.rng() * 3);
+    } else {
+      ys.steerPattern = cur;
+      ys.steerPatternWeeks = held + 1;
+    }
+    ys.steerPatternName = steerPatternName(ys.steerPattern);
+    return ys.steerPattern;
+  }
+
   function formatDateLabel(week) {
     var w = Math.min(WEEKS_PER_YEAR - 1, Math.max(0, week));
     var d = dateFromWeek(w);
@@ -436,5 +524,11 @@
     tryGenesis: tryGenesis,
     formatDateLabel: formatDateLabel,
     mulberry32: mulberry32,
+    STEER_PATTERN_NAMES: STEER_PATTERN_NAMES,
+    YEAR_STEER_PATTERNS: YEAR_STEER_PATTERNS,
+    steerPatternName: steerPatternName,
+    steerPatternAvailable: steerPatternAvailable,
+    desiredSteerPattern: desiredSteerPattern,
+    updateSteerPattern: updateSteerPattern
   };
 })(typeof window !== 'undefined' ? window : globalThis);

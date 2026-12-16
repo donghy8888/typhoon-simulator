@@ -850,3 +850,44 @@ body.mode-year #timelineScrub {
   opacity: 0.45;
   pointer-events: none;
 }
+
+/* 全年模拟：海平面气压 H/L 与等值线标注 */
+.slp-divicon {
+  background: transparent !important;
+  border: none !important;
+}
+.slp-marker {
+  text-align: center;
+  line-height: 1.05;
+  pointer-events: none;
+  text-shadow: 0 0 3px #fff, 0 0 6px #fff, 1px 1px 0 #fff, -1px -1px 0 #fff;
+}
+.slp-letter {
+  font-weight: 800;
+  font-size: 20px;
+  font-family: Georgia, "Times New Roman", serif;
+}
+.slp-H .slp-letter { color: #1a5276; }
+.slp-L .slp-letter { color: #922b21; }
+.slp-hpa {
+  font-size: 12px;
+  font-weight: 700;
+  color: #1c2833;
+  font-family: system-ui, -apple-system, sans-serif;
+}
+.slp-contour-label {
+  background: transparent !important;
+  border: none !important;
+}
+.slp-contour-label span {
+  display: inline-block;
+  padding: 0 3px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #1c2833;
+  background: rgba(255,255,255,0.72);
+  border-radius: 3px;
+  font-family: system-ui, -apple-system, sans-serif;
+  pointer-events: none;
+  white-space: nowrap;
+}

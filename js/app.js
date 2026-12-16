@@ -667,6 +667,12 @@
   function syncSstField() {
     const S = window.TySst;
     if (!S) return;
+    // 全年模拟：海温跟模拟日期月份走，始终用气候月平均（新编年）
+    if (state.yearMode && state.yearSim && window.TyYearSim) {
+      const md = yearMonthDekad();
+      S.setActive(md.month, null);
+      return;
+    }
     const month = currentFugenMonth();
     const yrEl = document.getElementById('steerYear');
     const yr = yrEl && yrEl.value ? Number(yrEl.value) : null;
@@ -1696,6 +1702,7 @@
   function clearYearStormLayers() {
     yearStormLayers.forEach(function (ref) {
       if (ref.track) layerGroups.track.removeLayer(ref.track);
+      if (ref.mark) layerGroups.track.removeLayer(ref.mark);
       if (ref.marker) layerGroups.storm.removeLayer(ref.marker);
       if (ref.et) layerGroups.storm.removeLayer(ref.et);
     });
@@ -1706,6 +1713,8 @@
     document.body.classList.toggle('mode-year', !!on);
     const leg = document.getElementById('legendColdHigh');
     if (leg) leg.hidden = !on;
+    const leg2 = document.getElementById('legendSlpHL');
+    if (leg2) leg2.hidden = !on;
     const btn = document.getElementById('btnYearSim');
     if (btn) btn.textContent = on ? '退出全年' : '全年模拟';
     const hint = document.getElementById('yearSimHint');
@@ -1769,6 +1778,29 @@
     });
   }
 
+  function pressureLabelIcon(kind, pHpa) {
+    const isH = kind === 'H';
+    const html = '<div class="slp-marker ' + (isH ? 'slp-H' : 'slp-L') + '">' +
+      '<div class="slp-letter">' + kind + '</div>' +
+      '<div class="slp-hpa">' + Math.round(pHpa) + '</div></div>';
+    return L.divIcon({
+      className: 'slp-divicon',
+      html: html,
+      iconSize: [44, 40],
+      iconAnchor: [22, 20]
+    });
+  }
+
+  function contourLabelIcon(level) {
+    return L.divIcon({
+      className: 'slp-contour-label',
+      html: '<span>' + level + '</span>',
+      iconSize: [36, 16],
+      iconAnchor: [18, 8]
+    });
+  }
+
+  /** 全年模式：简化海平面气压等值线 + H/L 百帕标注 */
   function redrawColdHigh() {
     layerGroups.coldHigh.clearLayers();
     if (!state.yearMode || !state.yearSim) {
@@ -1777,17 +1809,62 @@
     }
     if (!map.hasLayer(layerGroups.coldHigh)) layerGroups.coldHigh.addTo(map);
     const Y = window.TyYearSim;
+    const md = yearMonthDekad();
+    const members = state.members || [];
+
+    // 淡色冷高压填充（底下），等压线叠上面
     const ring = Y.coldHighRing(state.yearSim);
-    const latlngs = ring.map(function (p) { return [p[1], p[0]]; });
-    L.polygon(latlngs, {
+    const fillLatLngs = ring.map(function (p) { return [p[1], p[0]]; });
+    L.polygon(fillLatLngs, {
       color: '#2874a6',
-      weight: 1.5,
+      weight: 1,
       fillColor: '#5dade2',
-      fillOpacity: 0.18 + state.yearSim.coldIntensity * 0.22,
-      opacity: 0.75,
+      fillOpacity: 0.10 + state.yearSim.coldIntensity * 0.14,
+      opacity: 0.45,
       interactive: false,
       className: 'cold-high-fill'
     }).addTo(layerGroups.coldHigh);
+
+    const isolines = Y.slpIsolines(state.yearSim, state.fugen, members, md.month, {
+      d: 2.5,
+      levels: [1000, 1004, 1008, 1012, 1016, 1020, 1024, 1028, 1032, 1036]
+    });
+    isolines.forEach(function (rec) {
+      const level = rec.level;
+      const strong = level >= 1024 || level <= 1004;
+      rec.lines.forEach(function (line, li) {
+        if (!line || line.length < 4) return;
+        const latlngs = line.map(function (p) { return [p[1], p[0]]; });
+        L.polyline(latlngs, {
+          color: level >= 1016 ? '#1a5276' : (level <= 1004 ? '#922b21' : '#2e4053'),
+          weight: strong ? 1.8 : 1.2,
+          opacity: 0.85,
+          interactive: false
+        }).addTo(layerGroups.coldHigh);
+        // 每条较长线只标 1 个百帕，避免糊成一团
+        if (li % 2 === 0 && line.length >= 8) {
+          const mid = line[Math.floor(line.length * 0.45)];
+          if (mid && mid[1] > 2 && mid[1] < 52) {
+            L.marker([mid[1], mid[0]], {
+              icon: contourLabelIcon(level),
+              interactive: false,
+              keyboard: false
+            }).addTo(layerGroups.coldHigh);
+          }
+        }
+      });
+    });
+
+    const labels = Y.pressureLabels(state.yearSim, state.fugen, members, md.month);
+    labels.forEach(function (lab) {
+      if (lab.lat < 0 || lab.lat > 58 || lab.lon < 100 || lab.lon > 178) return;
+      L.marker([lab.lat, lab.lon], {
+        icon: pressureLabelIcon(lab.kind, lab.p),
+        interactive: false,
+        keyboard: false,
+        zIndexOffset: lab.kind === 'L' ? 600 : 500
+      }).addTo(layerGroups.coldHigh);
+    });
   }
 
   function spawnYearMember(born) {
@@ -1853,18 +1930,45 @@
   function redrawYearStorms() {
     clearYearStormLayers();
     clearStormRefs();
+    const dtH = simMarkDtHours();
+    const scale = getIntensityScale();
     state.members.forEach(function (m, idx) {
       const track = m.track || [];
       if (track.length >= 2) {
+        // 底线浅灰，强度靠色点表达（不要单色路径冒充强度）
         const latlngs = track.map(function (p) { return [p.lat, p.lon]; });
-        const color = m.alive ? '#2980b9' : '#7f8c8d';
         const pl = L.polyline(latlngs, {
-          color: color,
-          weight: idx === 0 ? 2.5 : 2,
-          opacity: m.alive ? 0.9 : 0.55,
+          color: m.alive ? '#5d6d7e' : '#aab7b8',
+          weight: 1.4,
+          opacity: m.alive ? 0.55 : 0.35,
           pane: 'tracks'
         }).addTo(layerGroups.track);
         yearStormLayers.push({ track: pl });
+      }
+      // 强度圆点：与普通模式同一套时间间隔与色阶
+      const marks = selectSimMarkPoints(track, dtH);
+      for (let i = 0; i < marks.length; i++) {
+        const p = marks[i];
+        if (p.vmax == null) continue;
+        const fill = G.intensityTrackColor(p.vmax, scale);
+        const cat = G.intensityScaleLabel(p.vmax, scale);
+        const tip = (m.autoName ? m.autoName + ' · ' : '') +
+          't=' + ((+p.t || 0) / 24).toFixed(2) + '天 · ' + cat +
+          ' · ' + G.gradeLabel(p.vmax) + ' · ' + (+p.vmax).toFixed(1) + ' m/s';
+        const c = L.circleMarker([p.lat, p.lon], {
+          radius: 5,
+          color: '#ffffff',
+          weight: 1.2,
+          fillColor: fill,
+          fillOpacity: m.alive ? 0.92 : 0.7,
+          opacity: m.alive ? 0.95 : 0.7,
+          pane: 'tracks'
+        });
+        c._tyVmax = p.vmax;
+        c._tyT = p.t;
+        c.bindTooltip(tip, { sticky: true }).addTo(layerGroups.track);
+        yearStormLayers.push({ mark: c });
+        stormRefs.intensityMarks.push(c);
       }
       if (m.alive || (m.endReason === P.ET_END_REASON)) {
         const marker = L.marker([m.lat, m.lon], {
@@ -1947,8 +2051,9 @@
     }
 
     redrawYearStorms();
+    // 气压场随台风中心移动；环境周变时再刷副高/海温相关
+    redrawColdHigh();
     if (envChanged) {
-      redrawColdHigh();
       redrawSteerThrottled();
     }
     updateStatus();
@@ -2065,6 +2170,9 @@
     start: startYearSim,
     jumpToWeek: jumpYearToWeek,
     getState: function () {
+      const S = window.TySst;
+      const meta = S && S.getActiveMeta && S.getActiveMeta();
+      const md = state.yearMode ? yearMonthDekad() : null;
       return {
         yearMode: state.yearMode,
         hours: state.hours,
@@ -2074,7 +2182,13 @@
         south: state.yearSim ? state.yearSim.ridgeSouthAnom : null,
         members: state.members.length,
         alive: state.members.filter(function (m) { return m.alive; }).length,
-        spawnedTotal: state.yearSim ? state.yearSim.spawnedTotal : 0
+        spawnedTotal: state.yearSim ? state.yearSim.spawnedTotal : 0,
+        simMonth: md ? md.month : null,
+        sstMonth: meta ? meta.month : null,
+        sstYear: meta ? meta.year : null,
+        sstSample: S ? S.getSst(140, 20) : null,
+        intensityMarks: stormRefs.intensityMarks.length,
+        pressureLayer: layerGroups.coldHigh.getLayers().length
       };
     }
   };

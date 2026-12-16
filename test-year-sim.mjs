@@ -173,4 +173,62 @@ for (let i = 0; i < 24; i++) {
 }
 ok('physics still moves auto-like member', m.track.length > 20 && (m.lon !== 140 || m.lat !== 15));
 
+
+// —— 海温随月份变化（气候场）——
+S.setActive(1, null);
+const jan140 = S.getSst(140, 20);
+const metaJan = S.getActiveMeta();
+ok('sst active month 1', metaJan && metaJan.month === 1 && metaJan.year == null);
+S.setActive(8, null);
+const aug140 = S.getSst(140, 20);
+const metaAug = S.getActiveMeta();
+ok('sst active month 8', metaAug && metaAug.month === 8 && metaAug.year == null);
+ok('Jan SST colder than Aug at 140E20N', jan140 < aug140 - 0.8, { jan140, aug140 });
+
+// —— 气压场：冬季冷高压更高，台风中心为 L 且低压 ——
+const ysP = Y.create(11);
+for (let i = 0; i < 3; i++) Y.stepWeek(ysP); // 仍在 1 月附近
+const fJanP = Y.applyAnomalyToFugen(G.fugenForMonth(1, 2, 'clim'), ysP.ridgeSouthAnom, ysP.ridgeEastAnom);
+const ch = Y.coldHighCenter(ysP);
+ok('winter cold high center high', ch.p >= 1024, ch);
+const pCold = Y.slpAt(ch.lon, ch.lat, ysP, fJanP, [], 1);
+ok('slp at cold center elevated', pCold >= 1020, pCold);
+const fakeTy = [{ lon: 140, lat: 15, vmax: 45, alive: true, autoName: '测' }];
+const pEye = Y.slpAt(140, 15, ysP, fJanP, fakeTy, 8);
+const pFar = Y.slpAt(160, 15, ysP, fJanP, fakeTy, 8);
+ok('typhoon eye lower than far', pEye < pFar - 5, { pEye, pFar });
+ok('typhoon central p formula', Y.typhoonCentralPressure(45) < 1000 && Y.typhoonCentralPressure(20) > 1000);
+
+const labs = Y.pressureLabels(ysP, fJanP, fakeTy, 1);
+ok('labels include H and L', labs.some(l => l.kind === 'H') && labs.some(l => l.kind === 'L'));
+ok('H has hPa text number', labs.filter(l => l.kind === 'H').every(l => l.p >= 1000 && l.p <= 1050));
+ok('L has low hPa', labs.find(l => l.kind === 'L').p < 1005);
+
+const iso = Y.slpIsolines(ysP, fJanP, fakeTy, 1, { d: 2.5 });
+ok('slp isolines non-empty', iso.length >= 3, iso.map(x => x.level));
+ok('isolines have polylines', iso.some(x => x.lines.length && x.lines[0].length >= 4));
+
+// 夏季副高 H 气压
+const ysS = Y.create(22);
+while (ysS.week < 28) Y.stepWeek(ysS);
+const fJulP = Y.applyAnomalyToFugen(G.fugenForMonth(7, 2, 'clim'), ysS.ridgeSouthAnom, ysS.ridgeEastAnom);
+const fh = Y.fugenHighCenter(fJulP, 7);
+ok('summer fugen H', fh.p >= 1018, fh);
+
+// —— 路径强度点选取（与普通模式同一 cadence）——
+const fakeTrack = [];
+for (let h = 0; h <= 72; h += 1) {
+  fakeTrack.push({ t: h, lon: 140 - h * 0.05, lat: 15 + h * 0.02, vmax: 20 + (h % 30) });
+}
+function selectMarks(track, dtH) {
+  return track.filter(function (p) { return Math.abs((p.t / dtH) - Math.round(p.t / dtH)) < 1e-6 || p.t === 0; });
+}
+// mirror isTrackCadenceMark: t % dtH ~= 0
+function cadence(track, dtH) {
+  return track.filter(p => Math.abs((+p.t) % dtH) < 1e-6 || Math.abs((+p.t) % dtH - dtH) < 1e-6);
+}
+const m6 = cadence(fakeTrack, 6);
+ok('6h intensity marks spaced', m6.length >= 10 && m6.length <= 15, m6.length);
+ok('marks keep vmax for color', m6.every(p => p.vmax != null));
+
 console.log('OK', passed, 'tests');

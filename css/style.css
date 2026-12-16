@@ -836,58 +836,40 @@ body.mode-history .match-chip { display: none !important; }
 .year-sim-hint {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #5d6d7e;
+  color: #1a5276;
   line-height: 1.35;
 }
-body.mode-year .year-sim-hint { color: #1a5276; font-weight: 600; }
-body.mode-year #btnYearSim {
-  background: #1a5276;
-  color: #fff;
-  border-color: #1a5276;
-}
+.mode-row .mode-btn { white-space: nowrap; padding-left: 4px; padding-right: 4px; }
 body.mode-year #panel-cold,
 body.mode-year #timelineScrub {
   opacity: 0.45;
   pointer-events: none;
 }
 
-/* 全年模拟：海平面气压 H/L 与等值线标注 */
-.slp-divicon {
-  background: transparent !important;
-  border: none !important;
+/* 全年模拟：ENSO 选项（仅全年模式显示） */
+.year-enso {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
 }
-.slp-marker {
-  text-align: center;
-  line-height: 1.05;
-  pointer-events: none;
-  text-shadow: 0 0 3px #fff, 0 0 6px #fff, 1px 1px 0 #fff, -1px -1px 0 #fff;
-}
-.slp-letter {
-  font-weight: 800;
-  font-size: 20px;
-  font-family: Georgia, "Times New Roman", serif;
-}
-.slp-H .slp-letter { color: #1a5276; }
-.slp-L .slp-letter { color: #922b21; }
-.slp-hpa {
+.year-enso[hidden] { display: none; }
+.year-enso-label {
   font-size: 12px;
   font-weight: 700;
-  color: #1c2833;
-  font-family: system-ui, -apple-system, sans-serif;
+  color: #1a5276;
+  flex: 0 0 auto;
 }
-.slp-contour-label {
-  background: transparent !important;
-  border: none !important;
-}
-.slp-contour-label span {
-  display: inline-block;
-  padding: 0 3px;
-  font-size: 11px;
-  font-weight: 700;
-  color: #1c2833;
-  background: rgba(255,255,255,0.72);
-  border-radius: 3px;
-  font-family: system-ui, -apple-system, sans-serif;
-  pointer-events: none;
+.enso-row { flex: 1; margin: 0; }
+.enso-row .enso-btn {
+  flex: 1;
   white-space: nowrap;
+  padding-left: 4px;
+  padding-right: 4px;
+  font-size: 12px;
+}
+.enso-btn.is-active {
+  background: linear-gradient(180deg, #2f6fa8 0%, #1f567f 100%);
+  color: #fff;
+  border-color: #17466a;
 }

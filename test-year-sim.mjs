@@ -185,36 +185,6 @@ const metaAug = S.getActiveMeta();
 ok('sst active month 8', metaAug && metaAug.month === 8 && metaAug.year == null);
 ok('Jan SST colder than Aug at 140E20N', jan140 < aug140 - 0.8, { jan140, aug140 });
 
-// —— 气压场：冬季冷高压更高，台风中心为 L 且低压 ——
-const ysP = Y.create(11);
-for (let i = 0; i < 3; i++) Y.stepWeek(ysP); // 仍在 1 月附近
-const fJanP = Y.applyAnomalyToFugen(G.fugenForMonth(1, 2, 'clim'), ysP.ridgeSouthAnom, ysP.ridgeEastAnom);
-const ch = Y.coldHighCenter(ysP);
-ok('winter cold high center high', ch.p >= 1024, ch);
-const pCold = Y.slpAt(ch.lon, ch.lat, ysP, fJanP, [], 1);
-ok('slp at cold center elevated', pCold >= 1020, pCold);
-const fakeTy = [{ lon: 140, lat: 15, vmax: 45, alive: true, autoName: '测' }];
-const pEye = Y.slpAt(140, 15, ysP, fJanP, fakeTy, 8);
-const pFar = Y.slpAt(160, 15, ysP, fJanP, fakeTy, 8);
-ok('typhoon eye lower than far', pEye < pFar - 5, { pEye, pFar });
-ok('typhoon central p formula', Y.typhoonCentralPressure(45) < 1000 && Y.typhoonCentralPressure(20) > 1000);
-
-const labs = Y.pressureLabels(ysP, fJanP, fakeTy, 1);
-ok('labels include H and L', labs.some(l => l.kind === 'H') && labs.some(l => l.kind === 'L'));
-ok('H has hPa text number', labs.filter(l => l.kind === 'H').every(l => l.p >= 1000 && l.p <= 1050));
-ok('L has low hPa', labs.find(l => l.kind === 'L').p < 1005);
-
-const iso = Y.slpIsolines(ysP, fJanP, fakeTy, 1, { d: 2.5 });
-ok('slp isolines non-empty', iso.length >= 3, iso.map(x => x.level));
-ok('isolines have polylines', iso.some(x => x.lines.length && x.lines[0].length >= 4));
-
-// 夏季副高 H 气压
-const ysS = Y.create(22);
-while (ysS.week < 28) Y.stepWeek(ysS);
-const fJulP = Y.applyAnomalyToFugen(G.fugenForMonth(7, 2, 'clim'), ysS.ridgeSouthAnom, ysS.ridgeEastAnom);
-const fh = Y.fugenHighCenter(fJulP, 7);
-ok('summer fugen H', fh.p >= 1018, fh);
-
 // —— 路径强度点选取（与普通模式同一 cadence）——
 const fakeTrack = [];
 for (let h = 0; h <= 72; h += 1) {
@@ -230,5 +200,78 @@ function cadence(track, dtH) {
 const m6 = cadence(fakeTrack, 6);
 ok('6h intensity marks spaced', m6.length >= 10 && m6.length <= 15, m6.length);
 ok('marks keep vmax for color', m6.every(p => p.vmax != null));
+
+
+// —— 气压场代码已删除 ——
+for (const k of ['coldHighRing', 'coldHighCenter', 'fugenHighCenter', 'slpAt', 'slpIsolines', 'pressureLabels', 'typhoonCentralPressure']) {
+  ok('pressure api removed: ' + k, Y[k] === undefined);
+}
+
+// —— 生成区扩大 + ENSO ——
+ok('genesis basins extend east to ~175E', Math.max(...Y.GENESIS_BASINS.map(b => b.lon1)) >= 170);
+ok('genesis basins cover SCS west ~108E', Math.min(...Y.GENESIS_BASINS.map(b => b.lon0)) <= 110);
+
+function runYears(enso, nYears) {
+  const lons = [];
+  let east155 = 0;
+  let onLand = 0;
+  const ridgeLats = [];
+  for (let seed = 1; seed <= nYears; seed++) {
+    const ys = Y.create(seed * 7919, enso);
+    const members = [];
+    // week 0
+    for (let w = 0; w <= 52; w++) {
+      const month = w === 0 ? 1 : ys.history[ys.history.length - 1].month;
+      S.setActive(month, null);
+      const bias = Y.ensoRidgeBias(enso);
+      const fugen = Y.applyAnomalyToFugen(G.fugenForMonth(month, 2, 'clim'), ys.ridgeSouthAnom + bias.south, ys.ridgeEastAnom + bias.east);
+      if (month >= 6 && month <= 9) ridgeLats.push(Y.meanRidgeLat(fugen));
+      for (const m of members) {
+        if (!m.alive) continue;
+        m.age++;
+        if (m.age > 3) m.alive = false;
+      }
+      const born = Y.tryGenesis(ys, {
+        getSst: (lon, lat) => S.getSst(lon, lat),
+        isLand: (lon, lat) => G.isLand(lon, lat),
+        existing: members,
+        fugen,
+        maxNew: 2,
+        aliveCap: 5
+      });
+      for (const bgen of born) {
+        members.push({ lon: bgen.lon, lat: bgen.lat, alive: true, age: 0 });
+        lons.push(bgen.lon);
+        if (bgen.lon > 155) east155++;
+        if (G.isLand(bgen.lon, bgen.lat)) onLand++;
+      }
+      if (w < 52) Y.stepWeek(ys);
+    }
+  }
+  const mean = lons.reduce((x, y) => x + y, 0) / lons.length;
+  const sorted = lons.slice().sort((x, y) => x - y);
+  const meanRidge = ridgeLats.reduce((x, y) => x + y, 0) / ridgeLats.length;
+  return {
+    enso, n: lons.length, meanLon: +mean.toFixed(2),
+    minLon: +sorted[0].toFixed(1), maxLon: +sorted[sorted.length - 1].toFixed(1),
+    east155, east155Share: +(east155 / lons.length).toFixed(3),
+    west145Share: +(lons.filter(x => x <= 145).length / lons.length).toFixed(3),
+    onLand, summerRidgeLat: +meanRidge.toFixed(2)
+  };
+}
+const stNeutral = runYears('neutral', 60);
+const stNino = runYears('nino', 60);
+const stNina = runYears('nina', 60);
+console.log('GENESIS', JSON.stringify(stNeutral));
+console.log('GENESIS', JSON.stringify(stNino));
+console.log('GENESIS', JSON.stringify(stNina));
+ok('neutral spawns across basin (east of 155E exists)', stNeutral.east155 > 0 && stNeutral.minLon < 120 && stNeutral.maxLon > 165, stNeutral);
+ok('nino mean lon clearly east of neutral', stNino.meanLon > stNeutral.meanLon + 4, { nino: stNino.meanLon, neutral: stNeutral.meanLon });
+ok('nina mean lon clearly west of neutral', stNina.meanLon < stNeutral.meanLon - 4, { nina: stNina.meanLon, neutral: stNeutral.meanLon });
+ok('nina rare east of 155E', stNina.east155Share < 0.08, stNina);
+ok('nino higher share east of 155E', stNino.east155Share > stNeutral.east155Share, { nino: stNino.east155Share, neutral: stNeutral.east155Share });
+ok('no genesis on land', stNeutral.onLand + stNino.onLand + stNina.onLand === 0);
+ok('nino ridge south of neutral (summer)', stNino.summerRidgeLat < stNeutral.summerRidgeLat - 0.8, { nino: stNino.summerRidgeLat, neutral: stNeutral.summerRidgeLat });
+ok('nina ridge north of neutral (summer)', stNina.summerRidgeLat > stNeutral.summerRidgeLat + 0.8, { nina: stNina.summerRidgeLat, neutral: stNeutral.summerRidgeLat });
 
 console.log('OK', passed, 'tests');

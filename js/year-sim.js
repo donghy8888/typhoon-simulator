@@ -76,16 +76,73 @@
     return table[month] != null ? table[month] : 0.1;
   }
 
+  /**
+   * 全年模拟生成区：覆盖南海到马绍尔群岛以东（约 108°–175°E）。
+   * 纬度按季节取 lat0..lat1 的一部分（冬半年偏南，盛夏可到 ~22°N）。
+   */
   var GENESIS_BASINS = [
-    { name: 'philippine_sea', lon0: 128, lon1: 148, lat0: 8, lat1: 18 },
-    { name: 'south_china_sea', lon0: 110, lon1: 119, lat0: 10, lat1: 17 },
-    { name: 'carolines', lon0: 135, lon1: 155, lat0: 5, lat1: 12 }
+    { name: 'south_china_sea', lon0: 108, lon1: 120, lat0: 8, lat1: 20 },
+    { name: 'philippine_sea', lon0: 124, lon1: 148, lat0: 5, lat1: 22 },
+    { name: 'guam_micronesia', lon0: 145, lon1: 163, lat0: 5, lat1: 20 },
+    { name: 'marshall_east', lon0: 158, lon1: 175, lat0: 5, lat1: 18 }
   ];
 
-  function create(seed) {
+  /** ENSO 状态 */
+  var ENSO_KEYS = ['neutral', 'nino', 'nina'];
+  var ENSO_LABELS = { neutral: '中性', nino: '厄尔尼诺', nina: '拉尼娜' };
+
+  function normalizeEnso(k) {
+    return ENSO_KEYS.indexOf(k) >= 0 ? k : 'neutral';
+  }
+
+  function ensoLabel(k) {
+    return ENSO_LABELS[normalizeEnso(k)];
+  }
+
+  /**
+   * 各生成区权重：
+   *  - 中性：全海域较均衡
+   *  - 厄尔尼诺：148°–175°E 更容易生成，南海比重略降
+   *  - 拉尼娜：南海与菲律宾海（110°–145°E）比重更高，155°E 以东很少
+   */
+  var ENSO_BASIN_WEIGHTS = {
+    neutral: { south_china_sea: 1.0, philippine_sea: 1.2, guam_micronesia: 1.0, marshall_east: 0.8 },
+    nino: { south_china_sea: 0.45, philippine_sea: 0.8, guam_micronesia: 1.6, marshall_east: 1.9 },
+    nina: { south_china_sea: 1.6, philippine_sea: 1.9, guam_micronesia: 0.45, marshall_east: 0.06 }
+  };
+
+  /**
+   * 副高平均位置的 ENSO 偏移：
+   *  south 正=偏南；east 正=西界东撤（负=西伸）。
+   *  厄尔尼诺：略偏南、偏西；拉尼娜：略偏北。
+   */
+  function ensoRidgeBias(k) {
+    k = normalizeEnso(k);
+    if (k === 'nino') return { south: 1.8, east: -2.5 };
+    if (k === 'nina') return { south: -1.8, east: 0.6 };
+    return { south: 0, east: 0 };
+  }
+
+  /** 季节纬度范围（5°–22°N） */
+  function genesisLatRange(basin, month) {
+    var lo = basin.lat0;
+    var hi = basin.lat1;
+    var top;
+    if (month >= 6 && month <= 9) top = 22;
+    else if (month === 5 || month === 10) top = 19;
+    else if (month === 4 || month === 11) top = 16;
+    else top = 14;
+    hi = Math.min(hi, top);
+    if (month >= 6 && month <= 10) lo = Math.max(lo, 6);
+    if (hi < lo + 2) hi = lo + 2;
+    return [lo, hi];
+  }
+
+  function create(seed, enso) {
     var s = seed == null ? (Date.now() & 0xffffffff) : (seed >>> 0);
     return {
       seed: s,
+      enso: normalizeEnso(enso),
       rng: mulberry32(s),
       week: 0,
       hours: 0,
@@ -225,27 +282,6 @@
     });
   }
 
-  /** 北方冷高压示意多边形（随 coldIntensity 南扩） */
-  function coldHighRing(ys) {
-    var c = ys ? ys.coldIntensity : 0.5;
-    var southLat = 52 - c * 28; // 强冷可到 ~24°N
-    var west = 102;
-    var east = 128 + c * 8;
-    var north = 58;
-    var mid = (southLat + north) * 0.55;
-    return [
-      [west, southLat],
-      [west + 6, southLat - 1.2 * c],
-      [(west + east) * 0.5, southLat - 0.6 * c],
-      [east - 4, southLat],
-      [east, mid],
-      [east - 2, north],
-      [west + 4, north],
-      [west, mid + 2],
-      [west, southLat]
-    ];
-  }
-
   function meanRidgeLat(fugenList) {
     if (!fugenList || !fugenList.length) return null;
     var ring = fugenList[0].ring || [];
@@ -263,11 +299,30 @@
     return n ? sum / n : null;
   }
 
+  function pickWeightedBasin(rng, weights) {
+    var total = 0;
+    var i;
+    for (i = 0; i < GENESIS_BASINS.length; i++) {
+      total += Math.max(0, weights[GENESIS_BASINS[i].name] || 0);
+    }
+    if (!(total > 0)) return GENESIS_BASINS[Math.floor(rng() * GENESIS_BASINS.length)];
+    var x = rng() * total;
+    for (i = 0; i < GENESIS_BASINS.length; i++) {
+      x -= Math.max(0, weights[GENESIS_BASINS[i].name] || 0);
+      if (x <= 0) return GENESIS_BASINS[i];
+    }
+    return GENESIS_BASINS[GENESIS_BASINS.length - 1];
+  }
+
   /**
-   * 尝试在各生成区生成台风。
-   * getSst(lon,lat)、inFugenSolid、existing[{lon,lat}] 由调用方注入。
-   * 返回新生成员初始字段数组（尚未写入 track 完整态也可）。
+   * 尝试生成台风。每周做 GENESIS_TRIALS 次独立尝试，每次按 ENSO 权重抽一个生成区。
+   * getSst(lon,lat)、isLand(lon,lat)、existing[{lon,lat}] 由调用方注入。
+   * 要求 SST ≥ 26.5℃、不在陆地、远离已有台风。
+   * 返回新生成员初始字段数组。
    */
+  var GENESIS_TRIALS = 3;
+  var GENESIS_TRIAL_SCALE = 0.8;
+
   function tryGenesis(ys, opts) {
     opts = opts || {};
     var month = monthFromWeek(Math.max(0, ys.week - 1)); // 刚 step 完则 week 已+1，用上周月份
@@ -276,11 +331,11 @@
     if (ys.history && ys.history.length) {
       month = ys.history[ys.history.length - 1].month;
     }
-    var base = genesisBaseProb(month);
+    var base = genesisBaseProb(month) * GENESIS_TRIAL_SCALE;
+    var weights = ENSO_BASIN_WEIGHTS[normalizeEnso(ys.enso)];
     var getSst = opts.getSst || function () { return 28; };
-    var inSolid = opts.inFugenSolid || function () { return false; };
+    var isLand = opts.isLand || function () { return false; };
     var existing = opts.existing || [];
-    var fugen = opts.fugen || [];
     var maxNew = opts.maxNew != null ? opts.maxNew : 2;
     var aliveCap = opts.aliveCap != null ? opts.aliveCap : 5;
     var aliveCount = existing.filter(function (m) { return m.alive !== false; }).length;
@@ -289,19 +344,21 @@
 
     if (aliveCount >= aliveCap) return born;
 
-    for (var b = 0; b < GENESIS_BASINS.length; b++) {
+    for (var b = 0; b < GENESIS_TRIALS; b++) {
       if (born.length >= maxNew) break;
       if (aliveCount + born.length >= aliveCap) break;
       if (rng() > base) continue;
 
-      var basin = GENESIS_BASINS[b];
+      var basin = pickWeightedBasin(rng, weights);
+      var latR = genesisLatRange(basin, month);
       var picked = null;
-      for (var attempt = 0; attempt < 8; attempt++) {
+      for (var attempt = 0; attempt < 10; attempt++) {
         var lon = basin.lon0 + rng() * (basin.lon1 - basin.lon0);
-        var lat = basin.lat0 + rng() * (basin.lat1 - basin.lat0);
+        var lat = latR[0] + rng() * (latR[1] - latR[0]);
+        if (isLand(lon, lat)) continue;
         var sst = getSst(lon, lat);
         if (!(sst >= 26.5)) continue;
-        // 生成在副高南侧边缘或实体内（靠空圈走）；避开已有台风
+        // 避开已有台风
         var far = true;
         for (var i = 0; i < existing.length; i++) {
           var e = existing[i];
@@ -323,11 +380,6 @@
           }
         }
         if (!far) continue;
-        // 略偏好副高南缘：太北（西风带）不要
-        if (lat > 22 && month >= 6 && month <= 9) {
-          // 盛夏允许稍北，但仍限制
-          if (lat > 20 && rng() < 0.5) continue;
-        }
         picked = { lon: lon, lat: lat, sst: sst, basin: basin.name };
         break;
       }
@@ -354,263 +406,6 @@
   }
 
 
-  /** 台风中心气压近似（hPa）：风速越大越低 */
-  function typhoonCentralPressure(vmax) {
-    var v = Math.max(0, +vmax || 0);
-    // ~1012 at TD；强台风可到 950 以下
-    return 1012 - Math.pow(Math.max(0, v - 12), 1.18) * 0.62;
-  }
-
-  /**
-   * 冷高压中心位置（随强度南扩）。
-   */
-  function coldHighCenter(ys) {
-    var c = ys ? ys.coldIntensity : 0.5;
-    var southAnom = ys ? ys.ridgeSouthAnom : 0;
-    return {
-      lon: 112 + Math.max(0, southAnom) * 0.4,
-      lat: 48 - c * 18 - Math.max(0, southAnom) * 0.35,
-      p: 1016 + c * 22 + Math.max(0, southAnom) * 0.8 // 冬强可 ~1035–1040
-    };
-  }
-
-  /** 副高主体代表点（脊线中段附近） */
-  function fugenHighCenter(fugenList, month) {
-    var mo = Number(month) || 7;
-    var lon = 135;
-    var lat = 22;
-    if (fugenList && fugenList[0] && fugenList[0].ring) {
-      var ring = fugenList[0].ring;
-      var sumLat = 0, n = 0, best = null, bestLat = -999;
-      for (var i = 0; i < ring.length; i++) {
-        var la = ring[i][1], lo = ring[i][0];
-        if (la > 8 && lo > 115 && lo < 160) {
-          sumLat += la;
-          n++;
-          if (la > bestLat) {
-            bestLat = la;
-            best = { lon: lo, lat: la };
-          }
-        }
-      }
-      if (best) {
-        lon = best.lon;
-        // 放在脊线南侧一点，仍在高压体内
-        lat = Math.max(12, best.lat - (mo >= 6 && mo <= 9 ? 8 : 5));
-      } else if (n) {
-        lat = sumLat / n - 6;
-      }
-    }
-    // 副高中心气压：夏强冬弱
-    var seasonal = (mo >= 6 && mo <= 9) ? 1024 : (mo === 5 || mo === 10 ? 1020 : 1016);
-    return { lon: lon, lat: lat, p: seasonal };
-  }
-
-  /**
-   * 简化海平面气压（hPa）：季节背景 + 北方冷高压 + 副高脊 + 台风低压。
-   * members: [{lon,lat,vmax,alive}]
-   */
-  function slpAt(lon, lat, ys, fugenList, members, month) {
-    var mo = Number(month) || 1;
-    var c = ys ? ys.coldIntensity : seasonalColdBackground(mo);
-    // 背景：北高南低；夏季大陆略低
-    var bg = 1013 + (lat - 20) * 0.22;
-    if (mo >= 6 && mo <= 8 && lon < 125 && lat > 22 && lat < 45) {
-      bg -= 4 + c * 2; // 大陆热低压倾向
-    }
-    if (mo <= 3 || mo >= 11) {
-      bg += Math.max(0, lat - 25) * 0.15;
-    }
-
-    var ch = coldHighCenter(ys);
-    var dlon = (lon - ch.lon) * Math.cos((lat * Math.PI) / 180);
-    var dlat = lat - ch.lat;
-    var r2 = dlon * dlon + dlat * dlat;
-    var coldSig = 10 + c * 8;
-    var coldAmp = Math.max(0, ch.p - 1013);
-    bg += coldAmp * Math.exp(-r2 / (2 * coldSig * coldSig));
-
-    var fh = fugenHighCenter(fugenList, mo);
-    var flon = (lon - fh.lon) * Math.cos((lat * Math.PI) / 180);
-    var flat = lat - fh.lat;
-    var fr2 = flon * flon + flat * flat;
-    var fSig = 14;
-    var fAmp = Math.max(2, fh.p - 1012);
-    bg += fAmp * 0.55 * Math.exp(-fr2 / (2 * fSig * fSig));
-
-    var list = members || [];
-    for (var i = 0; i < list.length; i++) {
-      var m = list[i];
-      if (!m || m.alive === false) continue;
-      var pMin = typhoonCentralPressure(m.vmax);
-      var drop = Math.max(0, 1010 - pMin);
-      var tlon = (lon - m.lon) * Math.cos((lat * Math.PI) / 180);
-      var tlat = lat - m.lat;
-      var tr2 = tlon * tlon + tlat * tlat;
-      var tSig = 2.2 + Math.min(4, (m.vmax || 20) / 18);
-      bg -= drop * Math.exp(-tr2 / (2 * tSig * tSig));
-    }
-    return bg;
-  }
-
-  var SLP_LEVELS = [1000, 1004, 1008, 1012, 1016, 1020, 1024, 1028, 1032, 1036];
-
-  /**
-   * 粗网格海平面气压等值线。返回 [{level, lines:[[[lon,lat],...],...]}]
-   */
-  function slpIsolines(ys, fugenList, members, month, opts) {
-    opts = opts || {};
-    var lon0 = opts.lon0 != null ? opts.lon0 : 100;
-    var lat0 = opts.lat0 != null ? opts.lat0 : 0;
-    var lon1 = opts.lon1 != null ? opts.lon1 : 180;
-    var lat1 = opts.lat1 != null ? opts.lat1 : 55;
-    var d = opts.d != null ? opts.d : 2.5;
-    var nx = Math.floor((lon1 - lon0) / d) + 1;
-    var ny = Math.floor((lat1 - lat0) / d) + 1;
-    var grid = new Array(ny);
-    for (var iy = 0; iy < ny; iy++) {
-      grid[iy] = new Array(nx);
-      var lat = lat0 + iy * d;
-      for (var ix = 0; ix < nx; ix++) {
-        var lon = lon0 + ix * d;
-        grid[iy][ix] = slpAt(lon, lat, ys, fugenList, members, month);
-      }
-    }
-
-    function lerp(a, b, va, vb, level) {
-      if (Math.abs(vb - va) < 1e-9) return a;
-      var t = (level - va) / (vb - va);
-      return a + t * (b - a);
-    }
-
-    function segsForLevel(level) {
-      var segs = [];
-      for (var iy = 0; iy < ny - 1; iy++) {
-        for (var ix = 0; ix < nx - 1; ix++) {
-          var x0 = lon0 + ix * d, x1 = lon0 + (ix + 1) * d;
-          var y0 = lat0 + iy * d, y1 = lat0 + (iy + 1) * d;
-          var v00 = grid[iy][ix], v10 = grid[iy][ix + 1];
-          var v01 = grid[iy + 1][ix], v11 = grid[iy + 1][ix + 1];
-          var idx = 0;
-          if (v00 >= level) idx |= 1;
-          if (v10 >= level) idx |= 2;
-          if (v11 >= level) idx |= 4;
-          if (v01 >= level) idx |= 8;
-          if (idx === 0 || idx === 15) continue;
-          var top = [lerp(x0, x1, v00, v10, level), y0];
-          var right = [x1, lerp(y0, y1, v10, v11, level)];
-          var bottom = [lerp(x0, x1, v01, v11, level), y1];
-          var left = [x0, lerp(y0, y1, v00, v01, level)];
-          var edges = [];
-          // standard marching squares cases (simplified pairings)
-          var table = {
-            1: [left, top], 2: [top, right], 3: [left, right],
-            4: [right, bottom], 5: [left, top, right, bottom], // saddle approx: two segs
-            6: [top, bottom], 7: [left, bottom],
-            8: [bottom, left], 9: [top, bottom], 10: [top, right, bottom, left],
-            11: [right, bottom], 12: [right, left], 13: [top, right], 14: [left, top]
-          };
-          // Fix ambiguous: use two-segment for 5 and 10
-          if (idx === 5) {
-            segs.push([left, top]);
-            segs.push([right, bottom]);
-            continue;
-          }
-          if (idx === 10) {
-            segs.push([top, right]);
-            segs.push([bottom, left]);
-            continue;
-          }
-          var pair = table[idx];
-          if (pair && pair.length === 2) segs.push(pair);
-        }
-      }
-      return stitchSegs(segs);
-    }
-
-    function near(a, b) {
-      return Math.abs(a[0] - b[0]) < d * 0.6 && Math.abs(a[1] - b[1]) < d * 0.6;
-    }
-
-    function stitchSegs(segs) {
-      var unused = segs.map(function (s) { return s.slice(); });
-      var lines = [];
-      while (unused.length) {
-        var line = unused.pop();
-        var grown = true;
-        while (grown) {
-          grown = false;
-          for (var i = unused.length - 1; i >= 0; i--) {
-            var s = unused[i];
-            if (near(line[line.length - 1], s[0])) {
-              line.push(s[1]);
-              unused.splice(i, 1);
-              grown = true;
-            } else if (near(line[line.length - 1], s[1])) {
-              line.push(s[0]);
-              unused.splice(i, 1);
-              grown = true;
-            } else if (near(line[0], s[1])) {
-              line.unshift(s[0]);
-              unused.splice(i, 1);
-              grown = true;
-            } else if (near(line[0], s[0])) {
-              line.unshift(s[1]);
-              unused.splice(i, 1);
-              grown = true;
-            }
-          }
-        }
-        if (line.length >= 2) lines.push(line);
-      }
-      return lines;
-    }
-
-    var levels = opts.levels || SLP_LEVELS;
-    var out = [];
-    for (var li = 0; li < levels.length; li++) {
-      var level = levels[li];
-      var lines = segsForLevel(level).filter(function (ln) { return ln.length >= 4; });
-      if (lines.length) out.push({ level: level, lines: lines });
-    }
-    return out;
-  }
-
-  /** 供标注用的 H/L 列表 */
-  function pressureLabels(ys, fugenList, members, month) {
-    var labels = [];
-    var ch = coldHighCenter(ys);
-    labels.push({
-      kind: 'H',
-      lon: ch.lon,
-      lat: ch.lat,
-      p: Math.round(ch.p),
-      role: 'cold'
-    });
-    var fh = fugenHighCenter(fugenList, month);
-    labels.push({
-      kind: 'H',
-      lon: fh.lon,
-      lat: fh.lat,
-      p: Math.round(fh.p),
-      role: 'fugen'
-    });
-    var list = members || [];
-    for (var i = 0; i < list.length; i++) {
-      var m = list[i];
-      if (!m || m.alive === false) continue;
-      labels.push({
-        kind: 'L',
-        lon: m.lon,
-        lat: m.lat,
-        p: Math.round(typhoonCentralPressure(m.vmax)),
-        role: 'typhoon',
-        name: m.autoName || m.name || ''
-      });
-    }
-    return labels;
-  }
-
   function formatDateLabel(week) {
     var w = Math.min(WEEKS_PER_YEAR - 1, Math.max(0, week));
     var d = dateFromWeek(w);
@@ -621,6 +416,13 @@
     WEEKS_PER_YEAR: WEEKS_PER_YEAR,
     HOURS_PER_WEEK: HOURS_PER_WEEK,
     GENESIS_BASINS: GENESIS_BASINS,
+    ENSO_KEYS: ENSO_KEYS,
+    ENSO_LABELS: ENSO_LABELS,
+    ENSO_BASIN_WEIGHTS: ENSO_BASIN_WEIGHTS,
+    normalizeEnso: normalizeEnso,
+    ensoLabel: ensoLabel,
+    ensoRidgeBias: ensoRidgeBias,
+    genesisLatRange: genesisLatRange,
     create: create,
     stepWeek: stepWeek,
     dateFromWeek: dateFromWeek,
@@ -630,17 +432,9 @@
     outbreakProb: outbreakProb,
     genesisBaseProb: genesisBaseProb,
     applyAnomalyToFugen: applyAnomalyToFugen,
-    coldHighRing: coldHighRing,
     meanRidgeLat: meanRidgeLat,
     tryGenesis: tryGenesis,
     formatDateLabel: formatDateLabel,
     mulberry32: mulberry32,
-    typhoonCentralPressure: typhoonCentralPressure,
-    coldHighCenter: coldHighCenter,
-    fugenHighCenter: fugenHighCenter,
-    slpAt: slpAt,
-    SLP_LEVELS: SLP_LEVELS,
-    slpIsolines: slpIsolines,
-    pressureLabels: pressureLabels
   };
 })(typeof window !== 'undefined' ? window : globalThis);
